@@ -236,6 +236,19 @@ class XlsxPatchTest < Minitest::Test
       refusals { _1.update_cell_with_text(INPUT, 3, 1, "bell\a") }
   end
 
+  def test_refuses_sheets_it_cannot_splice_into
+    sheet = XlsxBuilder.parts[SHEET2]
+    {
+      "its cells are prefixed elements" => sheet.gsub(%r{<(/?)(worksheet|sheetData|row|c|v|f)\b}, '<\1x:\2').sub("xmlns=", "xmlns:x="),
+      "its cells are out of order" => sheet.sub(%r{(<c r="A2".*?</c>)(<c r="B2".*?</c>)}, '\2\1'),
+      "its rows are not numbered in order" => sheet.sub(%r{(<row r="2".*?</row>)(<row r="3".*?</row>)}, '\2\1')
+    }.each do |problem, xml|
+      refute_equal sheet, xml
+      reasons = refusals(XlsxBuilder.zip(XlsxBuilder.parts.merge(SHEET2 => xml))) { _1.update_cell_with_number(TOTAL, 8, 1, 1) }
+      assert_includes reasons, "Total can't be patched: #{problem}"
+    end
+  end
+
   def test_lists_every_reason
     reasons = refusals do |patch|
       patch.update_cell_with_number(INPUT, 2, 3, 1)

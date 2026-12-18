@@ -10,6 +10,12 @@ pub(crate) struct Attribute {
 }
 
 impl Attribute {
+    /// `raw` must need no escaping.
+    pub(crate) fn new(key: &str, raw: String) -> Attribute {
+        let key = key.to_string();
+        Attribute { key, raw }
+    }
+
     /// The value with entities resolved, as the engine's importer reads it.
     pub(crate) fn value(&self) -> String {
         let attribute = quick_xml::events::attributes::Attribute {
@@ -179,4 +185,8 @@ pub(crate) fn parse_range(reference: &str) -> Option<(i32, i32, i32, i32)> {
 pub(crate) fn cell_name(row: i32, column: i32) -> String {
     let letters = xlsx::base::expressions::utils::number_to_column(column).unwrap_or_default();
     format!("{letters}{row}")
+}
+
+pub(crate) fn range_name((r1, c1, r2, c2): &(i32, i32, i32, i32)) -> String {
+    format!("{}:{}", cell_name(*r1, *c1), cell_name(*r2, *c2))
 }

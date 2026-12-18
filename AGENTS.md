@@ -94,7 +94,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `model.rs` — `IronCalc::Model`, the raw API, plus shared conversions (`to_ruby` / `from_ruby` for serde structs, colors, defined names).
   - `user_model.rs` — `IronCalc::UserModel`, the user API.
   - `error.rs` — `IronCalc::Error` exception (`Lazy<ExceptionClass>`), via `workbook_error`.
-  - `xlsx_patch/` — `IronCalc::XlsxPatch`: `mod.rs` the class (a `Model` it delegates to, plus the touched cells), `zip.rs` the package, untouched entries copied compressed, `sheet.rs` the worksheet scan and splice, `package.rs` workbook, rels and styles, `results.rs` the formula-result pre-check and write-back.
+  - `xlsx_patch/` — `IronCalc::XlsxPatch`: `mod.rs` the class (a `Model` it delegates to, plus the touched cells), `zip.rs` the package, untouched entries copied compressed, `sheet.rs` the worksheet index and splice, `package.rs` workbook, rels and styles, `results.rs` the formula-result pre-check and write-back.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.

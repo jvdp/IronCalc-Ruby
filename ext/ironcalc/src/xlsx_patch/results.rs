@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use xlsx::base::expressions::parser::Node;
 use xlsx::base::types::{Cell, FormulaValue, SpillValue};
 use xlsx::base::Model as CoreModel;
 
-use super::sheet::{Area, Position, Value};
+use super::sheet::{contains, Position, SheetXml, Value};
 use super::xml;
 
 pub(crate) const NOT_WRITTEN: &str = "formula results not written: ";
@@ -25,18 +25,6 @@ const FILE_ERRORS: [&str; 8] = [
 
 /// The engine's relative tolerance when it compares its results with Excel's.
 const EPSILON: f64 = 5e-8;
-
-/// A worksheet's formula results as the file caches them.
-pub(crate) struct Cache {
-    pub(crate) name: String,
-    /// Formula cells and the cells of array formula ranges; None where the
-    /// file has no result.
-    pub(crate) values: HashMap<Position, Option<Value>>,
-    /// Array formula anchors and their ranges.
-    pub(crate) arrays: HashMap<Position, Area>,
-    /// Cells the file has no value for, though the engine reads 0.
-    pub(crate) valueless: HashSet<Position>,
-}
 
 #[derive(Default)]
 struct Traits {
@@ -133,14 +121,12 @@ fn reference(name: &str, (row, column): Position) -> String {
 /// it before any change: a result that differs from the cached one, a cell
 /// with no cached result, or an implicit intersection inside SUMPRODUCT.
 /// Volatile cells are left out. Run on the evaluated, untouched model.
-pub(crate) fn precheck(model: &CoreModel, caches: &[Cache]) -> Option<String> {
+pub(crate) fn precheck(model: &CoreModel, sheets: &[SheetXml]) -> Option<String> {
     let mut memo: HashMap<(usize, i32), Traits> = HashMap::new();
     let mut problems: Vec<String> = Vec::new();
-    for (index, cache) in caches.iter().enumerate() {
+    for (index, sheet) in sheets.iter().enumerate() {
         let worksheet = &model.workbook.worksheets[index];
-        let mut positions: Vec<&Position> = cache.values.keys().collect();
-        positions.sort_unstable();
-        for &position in positions {
+        for (&position, cached) in &sheet.results {
             let cell = worksheet.cell(position.0, position.1);
             let cell = cell.as_deref();
             let traits = cell.and_then(Cell::get_formula).map(|formula| {
@@ -156,7 +142,7 @@ pub(crate) fn precheck(model: &CoreModel, caches: &[Cache]) -> Option<String> {
                     found
                 })
             });
-            let at = reference(&cache.name, position);
+            let at = reference(&sheet.name, position);
             if traits.as_ref().is_some_and(|t| t.intersects_in_sumproduct) {
                 problems.push(format!(
                     "{at} has an implicit intersection inside SUMPRODUCT"
@@ -166,7 +152,6 @@ pub(crate) fn precheck(model: &CoreModel, caches: &[Cache]) -> Option<String> {
             if traits.as_ref().is_some_and(|t| t.volatile) {
                 continue;
             }
-            let cached = &cache.values[&position];
             if cached.is_none() {
                 problems.push(format!("{at} has no cached result"));
             } else if !same(cached.as_ref(), cell.and_then(result).as_ref()) {
@@ -185,29 +170,29 @@ pub(crate) fn precheck(model: &CoreModel, caches: &[Cache]) -> Option<String> {
 /// result, by sheet; or why they can't be written.
 pub(crate) fn changed(
     model: &CoreModel,
-    caches: &[Cache],
+    sheets: &[SheetXml],
 ) -> Result<Vec<Vec<(Position, Value)>>, String> {
-    let mut changed = Vec::with_capacity(caches.len());
-    for (index, cache) in caches.iter().enumerate() {
+    let mut changed = Vec::with_capacity(sheets.len());
+    for (index, sheet) in sheets.iter().enumerate() {
         let worksheet = &model.workbook.worksheets[index];
-        for (&anchor, area) in &cache.arrays {
+        for (&anchor, area) in &sheet.arrays {
             let size = (area.3 - area.1 + 1, area.2 - area.0 + 1);
             let spill = worksheet.cell(anchor.0, anchor.1);
             if let Some(Cell::ArrayFormula { r, .. }) = spill.as_deref() {
                 if *r != size {
-                    let at = reference(&cache.name, anchor);
+                    let at = reference(&sheet.name, anchor);
                     return Err(format!("{NOT_WRITTEN}the spill range of {at} changes"));
                 }
             }
         }
-        let mut sheet = Vec::new();
-        for (&position, cached) in &cache.values {
+        let mut cells = Vec::new();
+        for (&position, cached) in &sheet.results {
             let cell = worksheet.cell(position.0, position.1);
             let engine = cell.as_deref().and_then(result);
             if same(cached.as_ref(), engine.as_ref()) {
                 continue;
             }
-            let at = reference(&cache.name, position);
+            let at = reference(&sheet.name, position);
             match (cell.as_deref(), engine) {
                 (Some(Cell::CellFormula { .. } | Cell::ArrayFormula { .. }), Some(value)) => {
                     if let Value::Error(error) = &value {
@@ -217,7 +202,7 @@ pub(crate) fn changed(
                             ));
                         }
                     }
-                    sheet.push((position, value));
+                    cells.push((position, value));
                 }
                 // A value written over a formula: refused.
                 (
@@ -228,10 +213,7 @@ pub(crate) fn changed(
                         | Cell::EmptyCell { .. },
                     ),
                     _,
-                ) if !cache.arrays.values().any(|area| {
-                    (area.0..=area.2).contains(&position.0)
-                        && (area.1..=area.3).contains(&position.1)
-                }) => {}
+                ) if !sheet.arrays.values().any(|area| contains(area, position)) => {}
                 _ => {
                     return Err(format!(
                         "{NOT_WRITTEN}{at}, in an array formula's range, changes"
@@ -239,8 +221,7 @@ pub(crate) fn changed(
                 }
             }
         }
-        sheet.sort_by_key(|(position, _)| *position);
-        changed.push(sheet);
+        changed.push(cells);
     }
     Ok(changed)
 }

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use magnus::value::{Lazy, ReprValue};
 use magnus::{prelude::*, Error, ExceptionClass, RArray, RString, Ruby, Value};
@@ -19,8 +19,7 @@ mod sheet;
 mod xml;
 mod zip;
 
-use results::Cache;
-use sheet::{CellWrite, SheetXml, Value as CellValue, Write};
+use sheet::{contains, CellWrite, SheetXml, Value as CellValue, Write};
 use zip::Package;
 
 /// `IronCalc::XlsxPatch::Refused`, raised by `to_xlsx_bytes` with the reasons
@@ -91,9 +90,8 @@ struct Original {
 
 struct State {
     package: Package,
-    /// The worksheet part of each sheet, by sheet index.
-    parts: Vec<String>,
-    caches: Vec<Cache>,
+    /// By sheet index.
+    sheets: Vec<SheetXml>,
     touched: BTreeMap<(u32, i32, i32), Original>,
     /// Why formula results aren't written, found before any change.
     precheck: Option<String>,
@@ -101,9 +99,8 @@ struct State {
 }
 
 struct SheetPlan {
-    part: String,
+    index: usize,
     content: Vec<u8>,
-    scan: SheetXml,
     writes: Vec<CellWrite>,
 }
 
@@ -129,12 +126,6 @@ impl XlsxPatch {
         let raw = unsafe { bytes.as_slice() }.to_vec();
         let package = Package::open(raw).map_err(workbook_error)?;
         let worksheets = package::worksheets(&package).map_err(workbook_error)?;
-        let mut caches = Vec::with_capacity(worksheets.len());
-        for (name, part) in &worksheets {
-            let content = package.read(part).map_err(workbook_error)?;
-            let loaded = sheet::load(&content).map_err(workbook_error)?;
-            caches.push((name.clone(), loaded));
-        }
         let workbook = import::load_from_xlsx_bytes(package.bytes(), "", &locale, &tz)
             .map_err(workbook_error)?;
         let mut model =
@@ -155,37 +146,19 @@ impl XlsxPatch {
             ));
         }
 
-        let shared_strings = &model.workbook.shared_strings;
-        let caches: Vec<Cache> = caches
-            .into_iter()
-            .map(|(name, loaded)| Cache {
-                name,
-                values: loaded
-                    .cached
-                    .into_iter()
-                    .map(|(position, cached)| {
-                        let value = match cached {
-                            sheet::Cached::Value(value) => Some(value),
-                            sheet::Cached::SharedString(si) => {
-                                shared_strings.get(si).cloned().map(CellValue::Text)
-                            }
-                            sheet::Cached::Missing => None,
-                        };
-                        (position, value)
-                    })
-                    .collect(),
-                arrays: loaded.arrays,
-                valueless: loaded.valueless,
-            })
-            .collect();
+        let mut sheets = Vec::with_capacity(worksheets.len());
+        for (name, part) in worksheets {
+            let content = package.read(&part).map_err(workbook_error)?;
+            let sheet = SheetXml::read(name, part, &content, &model.workbook.shared_strings);
+            sheets.push(sheet.map_err(workbook_error)?);
+        }
         model.evaluate();
-        let precheck = results::precheck(&model, &caches);
+        let precheck = results::precheck(&model, &sheets);
         Ok(XlsxPatch {
             model: Model::new(model),
             state: RefCell::new(State {
                 package,
-                parts: worksheets.into_iter().map(|(_, part)| part).collect(),
-                caches,
+                sheets,
                 touched: BTreeMap::new(),
                 precheck,
                 evaluated: true,
@@ -208,7 +181,7 @@ impl XlsxPatch {
                 .filter(|cell| !state.touched.contains_key(cell))
                 .filter_map(|(sheet, row, column)| {
                     let style = model.get_cell_style_index(sheet, row, column).ok()?;
-                    let valueless = &state.caches[sheet as usize].valueless;
+                    let valueless = &state.sheets[sheet as usize].valueless;
                     let content = match valueless.contains(&(row, column)) {
                         true => Content::Empty,
                         false => content(&model, sheet, row, column),
@@ -374,9 +347,14 @@ impl XlsxPatch {
             return Ok(ruby.str_from_slice(state.package.bytes()));
         }
         let mut replaced = HashMap::new();
-        for sheet in &plan.sheets {
-            let patched =
-                sheet::patch(&sheet.content, &sheet.scan, &sheet.writes).map_err(workbook_error)?;
+        for SheetPlan {
+            index,
+            content,
+            writes,
+        } in &plan.sheets
+        {
+            let sheet = &state.sheets[*index];
+            let patched = sheet::patch(content, sheet, writes).map_err(workbook_error)?;
             replaced.insert(sheet.part.clone(), patched);
         }
         let workbook = state
@@ -409,17 +387,17 @@ impl XlsxPatch {
         for (&(sheet, row, column), original) in &state.touched {
             // Evaluating spills the array formula over the cell again, so the
             // write leaves no change behind to find.
-            let cache = &state.caches[sheet as usize];
-            let array = cache.arrays.iter().find(|(&anchor, area)| {
-                anchor != (row, column)
-                    && (area.0..=area.2).contains(&row)
-                    && (area.1..=area.3).contains(&column)
-            });
+            let xml = &state.sheets[sheet as usize];
+            let at = || reference(&xml.name, row, column);
+            let array = xml
+                .arrays
+                .iter()
+                .find(|(&anchor, area)| anchor != (row, column) && contains(area, (row, column)));
             if let Some((_, area)) = array {
-                let at = reference(&cache.name, row, column);
                 plan.refusals.push(format!(
-                    "{at} is inside the array formula range {}",
-                    range_name(area)
+                    "{} is inside the array formula range {}",
+                    at(),
+                    xml::range_name(area)
                 ));
                 continue;
             }
@@ -433,8 +411,7 @@ impl XlsxPatch {
                 Content::Bool(b) => CellValue::Bool(b),
                 Content::Text(t) => CellValue::Text(t),
                 Content::Other => {
-                    let at = reference(&state.caches[sheet as usize].name, row, column);
-                    plan.refusals.push(format!("{at} holds no value"));
+                    plan.refusals.push(format!("{} holds no value", at()));
                     continue;
                 }
             };
@@ -451,7 +428,7 @@ impl XlsxPatch {
 
         match &state.precheck {
             Some(reason) => plan.warnings.push(reason.clone()),
-            None => match results::changed(&model, &state.caches) {
+            None => match results::changed(&model, &state.sheets) {
                 Ok(changed) => {
                     for (sheet, cells) in changed.into_iter().enumerate() {
                         if cells.is_empty() {
@@ -474,31 +451,28 @@ impl XlsxPatch {
         }
 
         let mut locked: Option<Vec<bool>> = None;
-        for (sheet, sheet_writes) in writes {
-            let name = &state.caches[sheet].name;
-            let part = state.parts[sheet].clone();
-            let content = state.package.read(&part)?;
-            let targets: BTreeSet<(i32, i32)> =
-                sheet_writes.iter().map(|w| (w.row, w.column)).collect();
-            let scan = sheet::scan(&content, &targets)?;
-            for problem in &scan.problems {
+        for (index, writes) in writes {
+            let sheet = &state.sheets[index];
+            let name = &sheet.name;
+            let content = state.package.read(&sheet.part)?;
+            for problem in &sheet.problems {
                 plan.refusals
                     .push(format!("{} can't be patched: {problem}", quote(name)));
             }
-            if scan.protected && locked.is_none() {
+            if sheet.protected && locked.is_none() {
                 locked = Some(match state.package.contains("xl/styles.xml") {
                     true => package::locked_styles(&state.package.read("xl/styles.xml")?)?,
                     false => Vec::new(),
                 });
             }
-            for write in &sheet_writes {
+            for write in &writes {
                 let Write::Value(value) = &write.write else {
                     continue;
                 };
                 let position = (write.row, write.column);
                 let at = reference(name, write.row, write.column);
-                let cell = scan.cells.get(&position);
-                if cell.is_some_and(|c| c.formula.is_some()) {
+                let cell = sheet.cell(&content, position)?;
+                if cell.as_ref().is_some_and(|c| c.formula.is_some()) {
                     plan.refusals.push(format!("{at} holds a formula"));
                 }
                 if cell.is_some_and(|c| c.attributes.iter().any(|a| a.key == "cm" || a.key == "vm"))
@@ -512,25 +486,18 @@ impl XlsxPatch {
                         .and_then(|l| l.get(write.style as usize).copied())
                         .unwrap_or(true)
                 };
-                if scan.protected && style_locked() {
+                if sheet.protected && style_locked() {
                     plan.refusals
                         .push(format!("{at} is locked on a protected sheet"));
                 }
-                let inside = |area: &&sheet::Area| {
-                    (area.0..=area.2).contains(&write.row)
-                        && (area.1..=area.3).contains(&write.column)
-                        && (area.0, area.1) != position
-                };
-                if let Some(area) = scan.merges.iter().find(inside) {
+                let covering = sheet
+                    .merges
+                    .iter()
+                    .find(|area| contains(area, position) && (area.0, area.1) != position);
+                if let Some(area) = covering {
                     plan.refusals.push(format!(
                         "{at} is inside the merged range {}",
-                        range_name(area)
-                    ));
-                }
-                if let Some(area) = scan.arrays.iter().find(inside) {
-                    plan.refusals.push(format!(
-                        "{at} is inside the array formula range {}",
-                        range_name(area)
+                        xml::range_name(area)
                     ));
                 }
                 if let CellValue::Text(text) = value {
@@ -545,10 +512,9 @@ impl XlsxPatch {
                 }
             }
             plan.sheets.push(SheetPlan {
-                part,
+                index,
                 content,
-                scan,
-                writes: sheet_writes,
+                writes,
             });
         }
         Ok(plan)
@@ -561,14 +527,6 @@ fn quote(name: &str) -> String {
 
 fn reference(name: &str, row: i32, column: i32) -> String {
     format!("{}!{}", quote(name), xml::cell_name(row, column))
-}
-
-fn range_name(area: &sheet::Area) -> String {
-    format!(
-        "{}:{}",
-        xml::cell_name(area.0, area.1),
-        xml::cell_name(area.2, area.3)
-    )
 }
 
 /// Untouched entries hold the same data and replaced parts read back as written.
