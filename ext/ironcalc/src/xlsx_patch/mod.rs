@@ -14,11 +14,13 @@ use crate::language;
 use crate::model::{from_ruby, Model};
 
 mod package;
+mod results;
 mod sheet;
 mod xml;
 mod zip;
 
-use sheet::{Area as SheetArea, CellWrite, Position, SheetXml, Value as CellValue, Write};
+use results::Cache;
+use sheet::{CellWrite, SheetXml, Value as CellValue, Write};
 use zip::Package;
 
 /// `IronCalc::XlsxPatch::Refused`, raised by `to_xlsx_bytes` with the reasons
@@ -91,10 +93,11 @@ struct State {
     package: Package,
     /// The worksheet part of each sheet, by sheet index.
     parts: Vec<String>,
-    names: Vec<String>,
-    /// The array formula anchors of each sheet, with their ranges.
-    arrays: Vec<HashMap<Position, SheetArea>>,
+    caches: Vec<Cache>,
     touched: BTreeMap<(u32, i32, i32), Original>,
+    /// Why formula results aren't written, found before any change.
+    precheck: Option<String>,
+    evaluated: bool,
 }
 
 struct SheetPlan {
@@ -106,6 +109,7 @@ struct SheetPlan {
 
 struct Plan {
     refusals: Vec<String>,
+    warnings: Vec<String>,
     sheets: Vec<SheetPlan>,
 }
 
@@ -125,15 +129,15 @@ impl XlsxPatch {
         let raw = unsafe { bytes.as_slice() }.to_vec();
         let package = Package::open(raw).map_err(workbook_error)?;
         let worksheets = package::worksheets(&package).map_err(workbook_error)?;
-        let mut arrays = Vec::with_capacity(worksheets.len());
-        for (_, part) in &worksheets {
+        let mut caches = Vec::with_capacity(worksheets.len());
+        for (name, part) in &worksheets {
             let content = package.read(part).map_err(workbook_error)?;
             let loaded = sheet::load(&content).map_err(workbook_error)?;
-            arrays.push(loaded.arrays);
+            caches.push((name.clone(), loaded.cached, loaded.arrays));
         }
         let workbook = import::load_from_xlsx_bytes(package.bytes(), "", &locale, &tz)
             .map_err(workbook_error)?;
-        let model =
+        let mut model =
             CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
         let loaded_names: Vec<&str> = model
             .workbook
@@ -151,14 +155,38 @@ impl XlsxPatch {
             ));
         }
 
+        let shared_strings = &model.workbook.shared_strings;
+        let caches: Vec<Cache> = caches
+            .into_iter()
+            .map(|(name, cached, arrays)| Cache {
+                name,
+                values: cached
+                    .into_iter()
+                    .map(|(position, cached)| {
+                        let value = match cached {
+                            sheet::Cached::Value(value) => Some(value),
+                            sheet::Cached::SharedString(si) => {
+                                shared_strings.get(si).cloned().map(CellValue::Text)
+                            }
+                            sheet::Cached::Missing => None,
+                        };
+                        (position, value)
+                    })
+                    .collect(),
+                arrays,
+            })
+            .collect();
+        model.evaluate();
+        let precheck = results::precheck(&model, &caches);
         Ok(XlsxPatch {
             model: Model::new(model),
             state: RefCell::new(State {
                 package,
-                names: worksheets.iter().map(|(name, _)| name.clone()).collect(),
                 parts: worksheets.into_iter().map(|(_, part)| part).collect(),
-                arrays,
+                caches,
                 touched: BTreeMap::new(),
+                precheck,
+                evaluated: true,
             }),
         })
     }
@@ -184,7 +212,9 @@ impl XlsxPatch {
                 .collect()
         };
         write()?;
-        self.state.borrow_mut().touched.extend(originals);
+        let mut state = self.state.borrow_mut();
+        state.evaluated = false;
+        state.touched.extend(originals);
         Ok(())
     }
 
@@ -250,6 +280,7 @@ impl XlsxPatch {
 
     pub fn evaluate(&self) {
         self.model.evaluate();
+        self.state.borrow_mut().evaluated = true;
     }
 
     // Reads -----------------------------------------------------------------
@@ -324,7 +355,7 @@ impl XlsxPatch {
 
     pub fn check(&self) -> Result<Vec<String>, Error> {
         let plan = self.plan().map_err(workbook_error)?;
-        Ok(plan.refusals)
+        Ok(plan.refusals.into_iter().chain(plan.warnings).collect())
     }
 
     pub fn to_xlsx_bytes(ruby: &Ruby, rb_self: &Self) -> Result<RString, Error> {
@@ -357,10 +388,14 @@ impl XlsxPatch {
 
     /// The writes the changes make, and the reasons they can't be saved.
     fn plan(&self) -> Result<Plan, String> {
+        if !self.state.borrow().evaluated {
+            self.evaluate();
+        }
         let model = self.model.model.borrow();
         let state = self.state.borrow();
         let mut plan = Plan {
             refusals: Vec::new(),
+            warnings: Vec::new(),
             sheets: Vec::new(),
         };
 
@@ -368,13 +403,14 @@ impl XlsxPatch {
         for (&(sheet, row, column), original) in &state.touched {
             // Evaluating spills the array formula over the cell again, so the
             // write leaves no change behind to find.
-            let array = state.arrays[sheet as usize].iter().find(|(&anchor, area)| {
+            let cache = &state.caches[sheet as usize];
+            let array = cache.arrays.iter().find(|(&anchor, area)| {
                 anchor != (row, column)
                     && (area.0..=area.2).contains(&row)
                     && (area.1..=area.3).contains(&column)
             });
             if let Some((_, area)) = array {
-                let at = reference(&state.names[sheet as usize], row, column);
+                let at = reference(&cache.name, row, column);
                 plan.refusals.push(format!(
                     "{at} is inside the array formula range {}",
                     range_name(area)
@@ -391,7 +427,7 @@ impl XlsxPatch {
                 Content::Bool(b) => CellValue::Bool(b),
                 Content::Text(t) => CellValue::Text(t),
                 Content::Other => {
-                    let at = reference(&state.names[sheet as usize], row, column);
+                    let at = reference(&state.caches[sheet as usize].name, row, column);
                     plan.refusals.push(format!("{at} holds no value"));
                     continue;
                 }
@@ -407,9 +443,33 @@ impl XlsxPatch {
             return Ok(plan);
         }
 
+        match &state.precheck {
+            Some(reason) => plan.warnings.push(reason.clone()),
+            None => match results::changed(&model, &state.caches) {
+                Ok(changed) => {
+                    for (sheet, cells) in changed.into_iter().enumerate() {
+                        if cells.is_empty() {
+                            continue;
+                        }
+                        let sheet_writes = writes.entry(sheet).or_default();
+                        sheet_writes.extend(cells.into_iter().map(|((row, column), value)| {
+                            CellWrite {
+                                row,
+                                column,
+                                style: 0,
+                                write: Write::Result(value),
+                            }
+                        }));
+                        sheet_writes.sort_by_key(|w| (w.row, w.column));
+                    }
+                }
+                Err(reason) => plan.warnings.push(reason),
+            },
+        }
+
         let mut locked: Option<Vec<bool>> = None;
         for (sheet, sheet_writes) in writes {
-            let name = &state.names[sheet];
+            let name = &state.caches[sheet].name;
             let part = state.parts[sheet].clone();
             let content = state.package.read(&part)?;
             let targets: BTreeSet<(i32, i32)> =

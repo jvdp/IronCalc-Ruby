@@ -1,4 +1,5 @@
 require "minitest/autorun"
+require "date"
 require "ironcalc"
 require_relative "fixtures_helper"
 require_relative "xlsx_builder"
@@ -8,6 +9,7 @@ class XlsxPatchTest < Minitest::Test
   TOTAL = 1
   SHEET1 = "xl/worksheets/sheet1.xml".freeze
   SHEET2 = "xl/worksheets/sheet2.xml".freeze
+  NOT_WRITTEN = "formula results not written: ".freeze
 
   def workbook(descriptors: false, comment: "", **parts)
     XlsxBuilder.zip(XlsxBuilder.parts(**parts), descriptors: descriptors, comment: comment)
@@ -31,6 +33,11 @@ class XlsxPatchTest < Minitest::Test
 
   def without_cells(xml, refs)
     refs.reduce(xml) { |x, ref| x.sub(%r{<c r="#{ref}"[^>]*?(?:/>|>.*?</c>)}m, "") }
+  end
+
+  # The input rows with `extra` cells after D2.
+  def rows_with(extra)
+    XlsxBuilder.input_rows_xml.sub('<c r="D2" s="2"><v>46023</v></c>', '<c r="D2" s="2"><v>46023</v></c>' + extra)
   end
 
   # --- Reading ---------------------------------------------------------------
@@ -150,7 +157,7 @@ class XlsxPatchTest < Minitest::Test
     reasons = patch.check
     error = assert_raises(IronCalc::XlsxPatch::Refused) { patch.to_xlsx_bytes }
     assert_kind_of IronCalc::Error, error
-    assert_equal reasons, error.reasons
+    assert_equal reasons.reject { _1.start_with?(NOT_WRITTEN) }, error.reasons
     assert_includes error.message, error.reasons.first
     reasons
   end
@@ -210,6 +217,110 @@ class XlsxPatchTest < Minitest::Test
       "Input!C2 is locked on a protected sheet"], reasons
   end
 
+  # --- Write-back --------------------------------------------------------------
+
+  def test_writes_the_new_results_back
+    before = workbook
+    patch = edit(patch_of(before))
+    assert_empty patch.check
+    out = patch.to_xlsx_bytes
+    sheet1 = part(out, SHEET1)
+    assert_equal '<c r="C3"><f>IF(A3="high",B3*0.21,B3*0.09)</f><v>22.5</v></c>', cell(sheet1, "C3")
+    assert_equal '<c r="C2"><f>IF(A2="high",B2*0.21,B2*0.09)</f><v>0</v></c>', cell(sheet1, "C2")
+    sheet2 = part(out, SHEET2)
+    assert_equal '<c r="A1"><f>SUM(Input!B2:B10)</f><v>262.75</v></c>', cell(sheet2, "A1")
+    assert_equal '<c r="D1"><f>COUNTA(Input!A2:A10)</f><v>3</v></c>', cell(sheet2, "D1")
+    assert_equal XlsxBuilder.entries(before)["xl/calcChain.xml"], XlsxBuilder.entries(out)["xl/calcChain.xml"]
+  end
+
+  # The output's pre-check passes: every cached result is the engine's.
+  def test_a_reload_finds_nothing_stale
+    patch = patch_of(edit(patch_of).to_xlsx_bytes)
+    patch.update_cell_with_number(TOTAL, 20, 8, 1)
+    assert_empty patch.check
+  end
+
+  def test_skips_write_back_when_the_engine_disagrees_with_the_file
+    parts = XlsxBuilder.parts
+    parts[SHEET2] = parts[SHEET2].sub("<v>10</v>", "<v>999</v>")
+    patch = patch_of(XlsxBuilder.zip(parts))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Total!A1 differs from the file"], patch.check
+    out = patch.to_xlsx_bytes
+    assert_equal '<c r="B3" s="1"><v>250</v></c>', cell(part(out, SHEET1), "B3")
+    assert_includes cell(part(out, SHEET2), "A1"), "<v>999</v>"
+    assert_includes cell(part(out, SHEET1), "C3"), "<v>0</v>"
+    assert_includes part(out, "xl/workbook.xml"), '<calcPr calcId="191029" fullCalcOnLoad="1"/>'
+  end
+
+  def test_an_empty_text_result_agrees_with_an_empty_string
+    ["<v></v>", ""].each do |v|
+      patch = patch_of(workbook(input_rows: rows_with(%(<c r="F2" t="str"><f>IF(E2="","","x")</f>#{v}</c>))))
+      patch.update_cell_with_number(INPUT, 3, 2, 250)
+      assert_empty patch.check, "cached #{v.inspect}"
+    end
+  end
+
+  def test_zero_does_not_agree_with_an_empty_string
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>IF(E2="","","x")</f><v>0</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Input!F2 differs from the file"], patch.check
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2" t="str"><f>E2*1</f><v></v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Input!F2 differs from the file"], patch.check
+  end
+
+  def test_text_results_use_excel_escapes_for_characters_xml_cannot_hold
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2" t="str"><f>CHAR(G2)</f><v>_x0001_</v></c><c r="G2" s="1"><v>1</v></c>')))
+    patch.update_cell_with_number(INPUT, 2, 7, 2)
+    assert_empty patch.check
+    out = patch.to_xlsx_bytes
+    assert_equal '<c r="F2" t="str"><f>CHAR(G2)</f><v>_x0002_</v></c>', cell(part(out, SHEET1), "F2")
+    assert_equal "\u0002", reload(out).get_cell_value_by_index(INPUT, 2, 6)
+  end
+
+  def test_a_result_written_over_an_error_drops_its_value_metadata
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2" t="e" vm="1"><f>IF(B3&gt;100,1,_xlfn.SEQUENCE(0))</f><v>#VALUE!</v></c>')))
+    assert_equal "#CALC!", patch.get_cell_value_by_index(INPUT, 2, 6)
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_empty patch.check
+    assert_equal '<c r="F2"><f>IF(B3&gt;100,1,_xlfn.SEQUENCE(0))</f><v>1</v></c>', cell(part(patch.to_xlsx_bytes, SHEET1), "F2")
+  end
+
+  # The engine loads a typed cell with no value (`t="n"`, as openpyxl writes
+  # empty inputs) as 0, so COUNTA over such cells disagrees with the file.
+  def test_typed_empty_cells_switch_write_back_off
+    rows = XlsxBuilder.input_rows_xml.gsub(%r{<c r="(A\d+)" s="1"/>}, '<c r="\\1" s="1" t="n"/>')
+    patch = patch_of(workbook(input_rows: rows))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Total!D1 differs from the file"], patch.check
+    out = patch.to_xlsx_bytes
+    assert_equal '<c r="B3" s="1"><v>250</v></c>', cell(part(out, SHEET1), "B3")
+    assert_equal '<c r="A4" s="1" t="n"/>', cell(part(out, SHEET1), "A4")
+  end
+
+  def test_skips_write_back_for_an_implicit_intersection_inside_sumproduct
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUMPRODUCT(ROUND(Input!B2:B10,0))</f><v>10</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Input!F2 has an implicit intersection inside SUMPRODUCT"], patch.check
+    patch.to_xlsx_bytes
+  end
+
+  def test_volatile_cells_pass_the_pre_check_and_are_written
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>TODAY()</f><v>1</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_empty patch.check
+    today = (Time.now.utc.to_date - Date.new(1899, 12, 30)).to_i
+    assert_equal %(<c r="F2"><f>TODAY()</f><v>#{today}</v></c>), cell(part(patch.to_xlsx_bytes, SHEET1), "F2")
+  end
+
+  def test_skips_write_back_when_a_spill_range_changes
+    patch = patch_of
+    patch.update_cell_with_number(TOTAL, 3, 1, 5)
+    assert_equal ["#{NOT_WRITTEN}Total!C3, in an array formula's range, changes"], patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET2), "C2"), "<v>6</v>"
+  end
+
   # --- Bytes -------------------------------------------------------------------
 
   def test_untouched_records_are_byte_identical
@@ -266,7 +377,6 @@ class XlsxPatchTest < Minitest::Test
     assert_empty patch.check
     out = reload(patch.to_xlsx_bytes)
     assert_equal 5.0, out.get_cell_value_by_index(0, 1, 1)
-    out.evaluate
     assert_equal 10.0, out.get_cell_value_by_index(0, 2, 1)
   end
 
@@ -285,7 +395,7 @@ class XlsxPatchTest < Minitest::Test
         value = patch.get_cell_value_by_index(*at)
         new_value = value.is_a?(String) ? "#{value}x" : value + 1
         value.is_a?(String) ? patch.update_cell_with_text(*at, new_value) : patch.update_cell_with_number(*at, new_value)
-        [patch, at, new_value, patch.check]
+        [patch, at, new_value, patch.check.reject { _1.start_with?(NOT_WRITTEN) }]
       end
       # The first value cell outside an array formula's range.
       edit = edits.find { |*, refusals| refusals.none? { _1.include?("inside the array formula range") } }
@@ -294,5 +404,33 @@ class XlsxPatchTest < Minitest::Test
       assert_empty refusals
       assert_equal new_value, reload(patch.to_xlsx_bytes).get_cell_value_by_index(*at)
     end
+  end
+
+  # --- Timing --------------------------------------------------------------------
+
+  def test_timing_on_a_large_workbook
+    rows = (2..20_001).map do |r|
+      %(<row r="#{r}"><c r="A#{r}" s="1"><v>#{r}</v></c><c r="B#{r}" s="1"><v>#{r % 7}</v></c>) +
+        %(<c r="C#{r}"><f>A#{r}*B#{r}</f><v>#{r * (r % 7)}</v></c><c r="D#{r}" s="1"/></row>)
+    end.join
+    parts = XlsxBuilder.parts(input_rows: rows, protection: "")
+    parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData/>")
+    bytes = XlsxBuilder.zip(parts)
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    t0 = clock.call
+    reload(bytes).evaluate
+    t1 = clock.call
+    patch = patch_of(bytes)
+    t2 = clock.call
+    (2..1_001).each { |r| patch.update_cell_with_number(INPUT, r, 2, r % 7 + 1) }
+    t3 = clock.call
+    assert_empty patch.check
+    t4 = clock.call
+    out = patch.to_xlsx_bytes
+    t5 = clock.call
+    assert_equal "<c r=\"C1001\"><f>A1001*B1001</f><v>1001</v></c>", cell(part(out, SHEET1), "C1001")
+    puts format("\n  XlsxPatch, 20,000 rows: engine load+evaluate %.2fs; new (load, cached results, " \
+      "evaluate, pre-check) %.2fs; 1,000 writes %.3fs; check (evaluate, 1,000 results) %.2fs; to_xlsx_bytes %.2fs",
+      t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4)
   end
 end
