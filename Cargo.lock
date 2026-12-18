@@ -388,10 +388,13 @@ name = "ironcalc_ruby"
 version = "0.0.0"
 dependencies = [
  "bitcode",
+ "flate2",
  "ironcalc",
  "magnus",
+ "quick-xml",
  "serde",
  "serde_magnus",
+ "zip",
 ]
 
 [[package]]

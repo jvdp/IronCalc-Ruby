@@ -12,6 +12,7 @@ use xlsx::import;
 mod error;
 mod model;
 mod user_model;
+mod xlsx_patch;
 
 use error::{workbook_error, IRONCALC_ERROR};
 use model::Model;
