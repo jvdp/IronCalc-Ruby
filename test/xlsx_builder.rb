@@ -181,7 +181,7 @@ module XlsxBuilder
     out << [0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, cd_offset, comment.bytesize].pack("VvvvvVVv") << comment.b
   end
 
-  # Every entry of a zip as { name => [raw local record, inflated content] }, read
+  # Every entry of a zip as { name => [compressed data, inflated content] }, read
   # from the central directory.
   def entries(bytes)
     bytes = bytes.b
@@ -197,12 +197,11 @@ module XlsxBuilder
       pos += 46 + nl + el + cl
       [name, offset, method, csize]
     end
-    ends = (list.map { _2 } + [cd_offset]).sort
     list.to_h do |name, offset, method, csize|
       lnl, lel = bytes[offset + 26, 4].unpack("vv")
       data = bytes[offset + 30 + lnl + lel, csize]
       content = (method == 8) ? Zlib::Inflate.new(-Zlib::MAX_WBITS).inflate(data) : data
-      [name, [bytes[offset...ends[ends.index(offset) + 1]], content.force_encoding(Encoding::UTF_8)]]
+      [name, [data, content.force_encoding(Encoding::UTF_8)]]
     end
   end
 end

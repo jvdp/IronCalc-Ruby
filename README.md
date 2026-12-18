@@ -177,7 +177,7 @@ the bytes first, and the icalc ones need only the language.
 `to_xlsx_bytes` writes only what IronCalc models, so pictures, charts, data
 validation and protection in a workbook you didn't make are lost.
 `IronCalc::XlsxPatch` saves value changes into the original file instead,
-copying everything else byte for byte:
+copying everything else as it is:
 
 ```ruby
 patch = IronCalc::XlsxPatch.new(File.binread("in.xlsx"), "en", "UTC", "en")

@@ -1084,7 +1084,7 @@ module IronCalc
 
   # Saves value changes into the original xlsx instead of exporting the
   # workbook, so everything the engine doesn't model (pictures, charts, data
-  # validation, protection, ...) is kept byte for byte.
+  # validation, protection, ...) is kept as it is.
   #
   # It saves *values only*: a number, text, a boolean or a blank. Formulas,
   # styles, rows and sheets stay as the file has them, and the class offers
@@ -1113,7 +1113,7 @@ module IronCalc
     #   @param language_id [String]
     #   @return [IronCalc::XlsxPatch]
     #   @raise [IronCalc::Error] if the engine can't load the file, or the
-    #     package can't be patched at all: not a zip, zip64, encrypted
+    #     package can't be patched at all: not a zip, encrypted
 
     # @!method update_cell_with_number(sheet, row, column, value)
     #   Sets a number. Written as the shortest +<v>+ that reads back the same.
@@ -1215,8 +1215,8 @@ module IronCalc
     #   @return [Array<String>] empty when everything can be saved
 
     # @!method to_xlsx_bytes
-    #   The original bytes with the changed cells written in: every other zip
-    #   entry is copied as it is, and in the changed sheets only the changed
+    #   The original package with the changed cells written in: the content of
+    #   every other zip entry is copied as it is, and in the changed sheets only the changed
     #   +<c>+ elements differ (plus +<dimension>+ and a row's +spans+ when a
     #   new cell lands outside them). Unchanged when nothing changed.
     #

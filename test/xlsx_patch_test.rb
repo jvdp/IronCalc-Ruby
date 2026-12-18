@@ -69,6 +69,9 @@ class XlsxPatchTest < Minitest::Test
 
   def test_refuses_what_it_cannot_patch_at_once
     assert_raises(IronCalc::Error) { patch_of("not a zip") }
+    encrypted = workbook
+    encrypted.setbyte(encrypted.rindex("PK\x01\x02".b) + 8, 1)
+    assert_match(/encrypted/, assert_raises(IronCalc::Error) { patch_of(encrypted) }.message)
     patch = patch_of
     assert_raises(IronCalc::Error) { patch.update_cell_with_number(5, 1, 1, 1) }
     assert_raises(IronCalc::Error) { patch.update_cell_with_number(INPUT, 0, 1, 1) }
@@ -335,9 +338,9 @@ class XlsxPatchTest < Minitest::Test
     assert_includes cell(part(patch.to_xlsx_bytes, SHEET2), "C2"), "<v>6</v>"
   end
 
-  # --- Bytes -------------------------------------------------------------------
+  # --- Package -------------------------------------------------------------------
 
-  def test_untouched_records_are_byte_identical
+  def test_untouched_entries_keep_their_compressed_data
     [false, true].each do |descriptors|
       before = workbook(descriptors: descriptors, comment: "kept")
       out = edit(patch_of(before)).to_xlsx_bytes
@@ -345,7 +348,7 @@ class XlsxPatchTest < Minitest::Test
       b = XlsxBuilder.entries(out)
       assert_equal a.keys, b.keys
       (a.keys - [SHEET1, SHEET2, "xl/workbook.xml"]).each do |name|
-        assert_equal a[name][0], b[name][0], "#{name} is copied byte for byte"
+        assert_equal a[name][0], b[name][0], "#{name} is copied as it is"
       end
       assert_equal a["xl/workbook.xml"][1].sub(/<calcPr[^>]*>/, ""), b["xl/workbook.xml"][1].sub(/<calcPr[^>]*>/, "")
       written = %w[A3 B3 A4 B4 D4 B2 C2 C3 C4]

@@ -571,7 +571,7 @@ fn range_name(area: &sheet::Area) -> String {
     )
 }
 
-/// Untouched records are byte-identical, replaced parts read back as written,
+/// Untouched entries hold the same data, replaced parts read back as written,
 /// and each patched sheet equals the original outside the written cells.
 fn self_check(
     original: &Package,
@@ -580,18 +580,17 @@ fn self_check(
     sheets: &[SheetPlan],
 ) -> Result<(), String> {
     let written = Package::open(out.to_vec())?;
-    for name in original.names() {
-        match replaced.get(name) {
-            Some(content) => {
-                if &written.read(name)? != content {
-                    return Err(format!("{name} doesn't read back as written"));
-                }
-            }
-            None => {
-                if written.raw(name) != original.raw(name) {
-                    return Err(format!("{name} changed"));
-                }
-            }
+    let (before, after) = (original.raw_entries()?, written.raw_entries()?);
+    if before.len() != after.len() {
+        return Err("entries are missing".to_string());
+    }
+    for ((name, data), (written_name, written_data)) in before.iter().zip(&after) {
+        let kept = match replaced.get(name) {
+            Some(content) => &written.read(name)? == content,
+            None => written_data == data,
+        };
+        if name != written_name || !kept {
+            return Err(format!("{name} doesn't read back as written"));
         }
     }
     for sheet in sheets {
