@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use magnus::value::{Lazy, ReprValue};
 use magnus::{prelude::*, Error, ExceptionClass, RArray, RString, Ruby, Value};
@@ -387,7 +387,7 @@ impl XlsxPatch {
             replaced.insert("xl/workbook.xml".to_string(), workbook);
         }
         let out = state.package.rebuild(&replaced).map_err(workbook_error)?;
-        self_check(&state.package, &out, &replaced, &plan.sheets)
+        self_check(&state.package, &out, &replaced)
             .map_err(|e| workbook_error(format!("XlsxPatch self-check failed: {e}")))?;
         Ok(ruby.str_from_slice(&out))
     }
@@ -571,13 +571,11 @@ fn range_name(area: &sheet::Area) -> String {
     )
 }
 
-/// Untouched entries hold the same data, replaced parts read back as written,
-/// and each patched sheet equals the original outside the written cells.
+/// Untouched entries hold the same data and replaced parts read back as written.
 fn self_check(
     original: &Package,
     out: &[u8],
     replaced: &HashMap<String, Vec<u8>>,
-    sheets: &[SheetPlan],
 ) -> Result<(), String> {
     let written = Package::open(out.to_vec())?;
     let (before, after) = (original.raw_entries()?, written.raw_entries()?);
@@ -591,15 +589,6 @@ fn self_check(
         };
         if name != written_name || !kept {
             return Err(format!("{name} doesn't read back as written"));
-        }
-    }
-    for sheet in sheets {
-        let targets: HashSet<(i32, i32)> = sheet.writes.iter().map(|w| (w.row, w.column)).collect();
-        let rows = sheet.scan.row_numbers();
-        let before = sheet::masked(&sheet.content, &targets, &rows)?;
-        let after = sheet::masked(&replaced[&sheet.part], &targets, &rows)?;
-        if before != after {
-            return Err(format!("{} changed outside the written cells", sheet.part));
         }
     }
     Ok(())

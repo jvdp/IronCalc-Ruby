@@ -275,12 +275,6 @@ pub(crate) struct SheetXml {
     rows: Vec<RowXml>,
 }
 
-impl SheetXml {
-    pub(crate) fn row_numbers(&self) -> HashSet<i32> {
-        self.rows.iter().filter_map(|row| row.row).collect()
-    }
-}
-
 struct SheetDataXml {
     tag: Range<usize>,
     name: String,
@@ -789,94 +783,5 @@ pub(crate) fn patch(
         }
     }
     edits.sort_by_key(|(range, _)| range.start);
-    Ok(splice(part, edits))
-}
-
-/// The part with the written cells, `<dimension>`, the `<sheetData>` tags and
-/// the `spans` of the written rows taken out, and rows not in `original_rows`
-/// dropped: the self check compares the original and the patched part this way.
-pub(crate) fn masked(
-    part: &[u8],
-    targets: &HashSet<Position>,
-    original_rows: &HashSet<i32>,
-) -> Result<Vec<u8>, String> {
-    let rows: HashSet<i32> = targets.iter().map(|&(row, _)| row).collect();
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let mut in_sheet_data = false;
-    let mut row: Option<(i32, bool, usize)> = None;
-    let mut skipped_cell: Option<usize> = None;
-    xml::walk(part, |event, range| {
-        match &event {
-            Event::Start(e) | Event::Empty(e) => {
-                let empty = matches!(event, Event::Empty(_));
-                match local_name(e) {
-                    "sheetData" => {
-                        in_sheet_data = !empty;
-                        edits.push((range, String::new()));
-                    }
-                    "dimension" if !in_sheet_data => edits.push((range, String::new())),
-                    "row" if in_sheet_data => {
-                        let attributes = xml::attributes(e)?;
-                        let number =
-                            xml::find(&attributes, "r").and_then(|r| r.value().parse().ok());
-                        let Some(number) = number.filter(|n| rows.contains(n)) else {
-                            return Ok(());
-                        };
-                        let dropped = !original_rows.contains(&number);
-                        if dropped {
-                            if empty {
-                                edits.push((range, String::new()));
-                            } else {
-                                row = Some((number, true, range.start));
-                            }
-                        } else {
-                            let kept: Vec<Attribute> = attributes
-                                .into_iter()
-                                .filter(|a| a.key != "spans")
-                                .collect();
-                            let name = e.name().0.to_string();
-                            edits.push((range, xml::start_tag(&name, &kept, false)));
-                            if !empty {
-                                row = Some((number, false, 0));
-                            }
-                        }
-                    }
-                    "c" if in_sheet_data
-                        && skipped_cell.is_none()
-                        && !matches!(row, Some((_, true, _))) =>
-                    {
-                        let attributes = xml::attributes(e)?;
-                        if cell_reference(&attributes).is_some_and(|p| targets.contains(&p)) {
-                            if empty {
-                                edits.push((range, String::new()));
-                            } else {
-                                skipped_cell = Some(range.start);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Event::End(e) => match end_local_name(e.name().0) {
-                "sheetData" => {
-                    in_sheet_data = false;
-                    edits.push((range, String::new()));
-                }
-                "c" => {
-                    if let Some(start) = skipped_cell.take() {
-                        edits.push((start..range.end, String::new()));
-                    }
-                }
-                "row" => match row.take() {
-                    Some((_, true, start)) => edits.push((start..range.end, String::new())),
-                    Some((_, false, _)) => edits.push((range, String::new())),
-                    None => {}
-                },
-                _ => {}
-            },
-            _ => {}
-        }
-        Ok(())
-    })?;
     Ok(splice(part, edits))
 }

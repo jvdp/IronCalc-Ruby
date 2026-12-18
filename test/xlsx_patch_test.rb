@@ -31,8 +31,19 @@ class XlsxPatchTest < Minitest::Test
     xml[%r{<c r="#{ref}"[^>]*?(?:/>|>.*?</c>)}m]
   end
 
-  def without_cells(xml, refs)
-    refs.reduce(xml) { |x, ref| x.sub(%r{<c r="#{ref}"[^>]*?(?:/>|>.*?</c>)}m, "") }
+  # Outside `<dimension>` and row `spans`, the sheet differs only in the cells
+  # `allowed` (called with the reference and the original element) and in the
+  # rows `new_rows`.
+  def assert_only_cells_changed(before, after, new_rows: [], &allowed)
+    cells = %r{<c r="([A-Z]+\d+)"[^>]*?(?:/>|>.*?</c>)}m
+    old, new = [before, after].map { |xml| xml.to_enum(:scan, cells).to_h { [$1, $&] } }
+    (old.keys | new.keys).each do |ref|
+      next if old[ref] == new[ref]
+      assert allowed.call(ref, old[ref]), "#{ref} changed: #{old[ref].inspect} to #{new[ref].inspect}"
+    end
+    before, after = [before, after].map { _1.gsub(cells, "").sub(/<dimension[^>]*>/, "").gsub(/(<row [^>]*?) spans="[^"]*"/, '\1') }
+    new_rows.each { |r| after = after.sub(%r{<row r="#{r}"[^>]*></row>}, "") }
+    assert before == after, "the sheet changed outside its cells"
   end
 
   # The input rows with `extra` cells after D2.
@@ -352,7 +363,8 @@ class XlsxPatchTest < Minitest::Test
       end
       assert_equal a["xl/workbook.xml"][1].sub(/<calcPr[^>]*>/, ""), b["xl/workbook.xml"][1].sub(/<calcPr[^>]*>/, "")
       written = %w[A3 B3 A4 B4 D4 B2 C2 C3 C4]
-      assert_equal without_cells(a[SHEET1][1], written), without_cells(b[SHEET1][1], written)
+      assert_only_cells_changed(a[SHEET1][1], b[SHEET1][1]) { |ref, _| written.include?(ref) }
+      assert_only_cells_changed(a[SHEET2][1], b[SHEET2][1], new_rows: [12]) { |ref, _| %w[A1 B1 D1 E2 C12].include?(ref) }
       assert out.end_with?("kept"), "the archive comment is kept"
       assert_equal "low", reload(out).get_cell_value_by_index(INPUT, 3, 1)
     end
@@ -419,7 +431,15 @@ class XlsxPatchTest < Minitest::Test
       skip "#{name}: no value cell outside an array formula" unless edit
       patch, at, new_value, refusals = edit
       assert_empty refusals
-      assert_equal new_value, reload(patch.to_xlsx_bytes).get_cell_value_by_index(*at)
+      out = patch.to_xlsx_bytes
+      assert_equal new_value, reload(out).get_cell_value_by_index(*at)
+      before, after = [bytes, out].map { XlsxBuilder.entries(_1) }
+      edited = "#{("A".."XFD").first(at[2]).last}#{at[1]}"
+      changed = before.keys.select { before[_1] != after[_1] }
+      changed.grep(%r{^xl/worksheets/[^/]+\.xml$}).each do |sheet|
+        assert_only_cells_changed(before[sheet][1], after[sheet][1]) { |ref, cell| ref == edited || cell&.include?("<f") }
+      end
+      assert_empty changed.grep_v(%r{^xl/worksheets/[^/]+\.xml$}) - ["xl/workbook.xml"]
     end
   end
 
