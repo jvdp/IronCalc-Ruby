@@ -77,18 +77,23 @@ pub(crate) struct Loaded {
     pub(crate) cached: HashMap<Position, Cached>,
     /// Array formula anchors and their ranges.
     pub(crate) arrays: HashMap<Position, Area>,
+    /// Cells with a type but no value (`<c t="n"></c>`), which the engine
+    /// reads as 0.
+    pub(crate) valueless: HashSet<Position>,
 }
 
 #[derive(Default)]
 struct LoadCell {
     attributes: Vec<Attribute>,
     formula: bool,
+    inline: bool,
     value: Option<String>,
 }
 
 pub(crate) fn load(part: &[u8]) -> Result<Loaded, String> {
     let mut cached = HashMap::new();
     let mut arrays = HashMap::new();
+    let mut valueless = HashSet::new();
     let mut open_arrays: Vec<Area> = Vec::new();
     let mut in_sheet_data = false;
     let mut cell: Option<LoadCell> = None;
@@ -114,6 +119,11 @@ pub(crate) fn load(part: &[u8]) -> Result<Loaded, String> {
                 }
             }
             cached.insert(position, parse_cached(cell_type.as_deref(), value));
+        } else if !cell.inline
+            && cell.value.is_none_or(|value| value.trim().is_empty())
+            && xml::find(&cell.attributes, "t").is_some_and(|t| t.value() == "n")
+        {
+            valueless.insert(position);
         }
         Ok(())
     };
@@ -165,7 +175,11 @@ pub(crate) fn load(part: &[u8]) -> Result<Loaded, String> {
         Ok(())
     })?;
 
-    Ok(Loaded { cached, arrays })
+    Ok(Loaded {
+        cached,
+        arrays,
+        valueless,
+    })
 }
 
 fn open(
@@ -191,6 +205,7 @@ fn open(
                     cell.value = Some(String::new());
                     *in_value = true;
                 }
+                "is" => cell.inline = true,
                 "f" => {
                     cell.formula = true;
                     let attributes = xml::attributes(element)?;

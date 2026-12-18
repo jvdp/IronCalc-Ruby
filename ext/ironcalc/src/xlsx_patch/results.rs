@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use xlsx::base::expressions::parser::Node;
 use xlsx::base::types::{Cell, FormulaValue, SpillValue};
@@ -34,6 +34,8 @@ pub(crate) struct Cache {
     pub(crate) values: HashMap<Position, Option<Value>>,
     /// Array formula anchors and their ranges.
     pub(crate) arrays: HashMap<Position, Area>,
+    /// Cells the file has no value for, though the engine reads 0.
+    pub(crate) valueless: HashSet<Position>,
 }
 
 #[derive(Default)]

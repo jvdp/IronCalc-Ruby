@@ -151,6 +151,20 @@ class XlsxPatchTest < Minitest::Test
     assert_equal before, patch.to_xlsx_bytes
   end
 
+  # The engine reads `<c t="n"></c>` as 0, which must not hide a written 0.
+  def test_writes_zero_into_a_typed_empty_cell
+    ["", "<v></v>"].each do |content|
+      before = workbook(input_rows: XlsxBuilder.input_rows_xml.sub('<c r="B3" s="1"/>', %(<c r="B3" s="1" t="n">#{content}</c>)))
+      patch = patch_of(before)
+      patch.update_cell_with_number(INPUT, 3, 2, 0)
+      assert_equal '<c r="B3" s="1"><v>0</v></c>', cell(part(patch.to_xlsx_bytes, SHEET1), "B3")
+
+      patch = patch_of(before)
+      patch.range_clear_contents({sheet: INPUT, row: 3, column: 2, width: 1, height: 1})
+      assert_equal before, patch.to_xlsx_bytes
+    end
+  end
+
   def refusals(bytes = workbook)
     patch = patch_of(bytes)
     yield patch

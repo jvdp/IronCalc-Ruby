@@ -133,7 +133,7 @@ impl XlsxPatch {
         for (name, part) in &worksheets {
             let content = package.read(part).map_err(workbook_error)?;
             let loaded = sheet::load(&content).map_err(workbook_error)?;
-            caches.push((name.clone(), loaded.cached, loaded.arrays));
+            caches.push((name.clone(), loaded));
         }
         let workbook = import::load_from_xlsx_bytes(package.bytes(), "", &locale, &tz)
             .map_err(workbook_error)?;
@@ -158,9 +158,10 @@ impl XlsxPatch {
         let shared_strings = &model.workbook.shared_strings;
         let caches: Vec<Cache> = caches
             .into_iter()
-            .map(|(name, cached, arrays)| Cache {
+            .map(|(name, loaded)| Cache {
                 name,
-                values: cached
+                values: loaded
+                    .cached
                     .into_iter()
                     .map(|(position, cached)| {
                         let value = match cached {
@@ -173,7 +174,8 @@ impl XlsxPatch {
                         (position, value)
                     })
                     .collect(),
-                arrays,
+                arrays: loaded.arrays,
+                valueless: loaded.valueless,
             })
             .collect();
         model.evaluate();
@@ -206,7 +208,11 @@ impl XlsxPatch {
                 .filter(|cell| !state.touched.contains_key(cell))
                 .filter_map(|(sheet, row, column)| {
                     let style = model.get_cell_style_index(sheet, row, column).ok()?;
-                    let content = content(&model, sheet, row, column);
+                    let valueless = &state.caches[sheet as usize].valueless;
+                    let content = match valueless.contains(&(row, column)) {
+                        true => Content::Empty,
+                        false => content(&model, sheet, row, column),
+                    };
                     Some(((sheet, row, column), Original { content, style }))
                 })
                 .collect()
