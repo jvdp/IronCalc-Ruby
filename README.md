@@ -193,7 +193,8 @@ keep, such as one to a formula cell or a locked cell on a protected sheet:
 `check` lists the reasons, and `to_xlsx_bytes` raises
 `IronCalc::XlsxPatch::Refused`. Formula results that change are written back,
 except in cells where IronCalc disagreed with the file's cached result before
-the change, volatile cells (`TODAY`, …), and cells that depend on either.
+the change, some `SUMPRODUCT` formulas, volatile cells (`TODAY`, …), and cells
+that depend on one of those.
 
 ### Utilities
 

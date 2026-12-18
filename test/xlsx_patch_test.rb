@@ -111,16 +111,16 @@ class XlsxPatchTest < Minitest::Test
   def test_writes_values_as_the_table_says
     out = edit(patch_of).to_xlsx_bytes
     sheet1 = part(out, SHEET1)
-    assert_equal '<c r="A3" s="1" t="inlineStr"><is><t>low</t></is></c>', cell(sheet1, "A3")
+    assert_equal '<c r="A3" s="1" t="inlineStr"><is><t xml:space="preserve">low</t></is></c>', cell(sheet1, "A3")
     assert_equal '<c r="B3" s="1"><v>250</v></c>', cell(sheet1, "B3")
-    assert_equal '<c r="A4" s="1" t="inlineStr"><is><t xml:space="preserve">R&amp;D &lt;test&gt; &quot;q&quot;&#13;</t></is></c>', cell(sheet1, "A4")
+    assert_equal '<c r="A4" s="1" t="inlineStr"><is><t xml:space="preserve">R&amp;D &lt;test&gt; "q"&#13;</t></is></c>', cell(sheet1, "A4")
     assert_equal '<c r="B4" s="1"><v>12.75</v></c>', cell(sheet1, "B4")
     assert_equal '<c r="D4" s="2"><v>46082</v></c>', cell(sheet1, "D4")
     assert_equal '<c r="B2" s="1"/>', cell(sheet1, "B2")
     sheet2 = part(out, SHEET2)
     assert_includes sheet2, '<row r="12"><c r="C12" t="b"><v>1</v></c></row></sheetData>'
     assert_includes sheet2, '<c r="E2" t="inlineStr"><is><t xml:space="preserve">  padded </t></is></c></row>'
-    assert_includes sheet2, '<dimension ref="A1:E12"/>'
+    refute_includes sheet2, "<dimension"
 
     model = reload(out)
     assert_equal "low", model.get_cell_value_by_index(INPUT, 3, 1)
@@ -147,12 +147,23 @@ class XlsxPatchTest < Minitest::Test
     patch.update_cell_with_text(INPUT, 6, 1, "=1+1")
     refute_equal patch.get_style_for_cell(INPUT, 2, 1), patch.get_style_for_cell(INPUT, 5, 1), "the engine adds a quote prefix"
     out = patch.to_xlsx_bytes
-    assert_equal '<c r="A5" s="1" t="inlineStr"><is><t>123</t></is></c>', cell(part(out, SHEET1), "A5")
+    assert_equal '<c r="A5" s="1" t="inlineStr"><is><t xml:space="preserve">123</t></is></c>', cell(part(out, SHEET1), "A5")
     model = reload(out)
     assert_equal "123", model.get_cell_value_by_index(INPUT, 5, 1)
     assert_equal :text, model.get_cell_type(INPUT, 5, 1)
     assert_equal "=1+1", model.get_cell_value_by_index(INPUT, 6, 1)
     assert_equal XlsxBuilder.entries(before)["xl/styles.xml"], XlsxBuilder.entries(out)["xl/styles.xml"]
+  end
+
+  def test_escapes_characters_xml_cannot_hold_and_text_that_looks_like_an_escape
+    {"a_x0041_b" => "a_x005F_x0041_b", "bell\a" => "bell_x0007_", "_x004" => nil}.each do |text, encoded|
+      patch = patch_of
+      patch.update_cell_with_text(INPUT, 3, 1, text)
+      out = patch.to_xlsx_bytes
+      content = encoded ? %( t="str"><v>#{encoded}</v>) : %( t="inlineStr"><is><t xml:space="preserve">#{text}</t></is>)
+      assert_equal %(<c r="A3" s="1"#{content}</c>), cell(part(out, SHEET1), "A3")
+      assert_equal text, reload(out).get_cell_value_by_index(INPUT, 3, 1)
+    end
   end
 
   def test_writing_the_current_value_back_changes_nothing
@@ -167,6 +178,15 @@ class XlsxPatchTest < Minitest::Test
     assert_equal before, patch.to_xlsx_bytes
   end
 
+  def test_clearing_a_cell_the_file_does_not_have_recalculates
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUM(G2:G9)</f><v>0</v></c>')))
+    patch.update_cell_with_number(INPUT, 9, 7, 5)
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    patch.evaluate
+    patch.range_clear_contents({sheet: INPUT, row: 9, column: 7, width: 1, height: 1})
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "F2"), "<v>0</v>"
+  end
+
   # The engine reads `<c t="n"></c>` as 0, which must not hide a written 0.
   def test_writes_zero_into_a_typed_empty_cell
     ["", "<v></v>"].each do |content|
@@ -177,7 +197,7 @@ class XlsxPatchTest < Minitest::Test
 
       patch = patch_of(before)
       patch.range_clear_contents({sheet: INPUT, row: 3, column: 2, width: 1, height: 1})
-      assert_equal before, patch.to_xlsx_bytes
+      assert_equal '<c r="B3" s="1"/>', cell(part(patch.to_xlsx_bytes, SHEET1), "B3")
     end
   end
 
@@ -207,7 +227,7 @@ class XlsxPatchTest < Minitest::Test
   end
 
   def test_refuses_a_covered_cell_of_a_merged_range
-    assert_equal ["Input!H1 is inside the merged range G1:H1"], refusals { _1.update_cell_with_number(INPUT, 1, 8, 1) }
+    assert_equal ["Input!H1 is inside a merged range"], refusals { _1.update_cell_with_number(INPUT, 1, 8, 1) }
     patch = patch_of
     patch.update_cell_with_number(INPUT, 1, 7, 6)
     assert_empty patch.check
@@ -222,26 +242,24 @@ class XlsxPatchTest < Minitest::Test
 
   def test_refuses_a_cell_inside_an_array_formula
     assert_includes refusals { _1.update_cell_with_number(TOTAL, 3, 3, 1) },
-      "Total!C3 is inside the array formula range C2:C3"
+      "Total!C3 is inside an array formula's range"
   end
 
   def test_refuses_cell_metadata
     rows = XlsxBuilder.input_rows_xml.sub('<c r="B5" s="1"/>', '<c r="B5" s="1" vm="1"><v>0</v></c>')
-    assert_equal ["Input!B5 carries cell metadata (cm/vm)"],
+    assert_equal ["Input can't be patched: B5 carries cell metadata (cm/vm)"],
       refusals(workbook(input_rows: rows)) { _1.update_cell_with_number(INPUT, 5, 2, 4) }
   end
 
   def test_refuses_text_xlsx_cannot_hold
-    assert_equal ["Input!A3: text longer than 32,767 characters"],
+    assert_equal ["Input!A3 would hold text longer than 32,767 characters"],
       refusals { _1.update_cell_with_text(INPUT, 3, 1, "x" * 32_768) }
-    assert_equal ["Input!A3: text with characters xlsx can't hold"],
-      refusals { _1.update_cell_with_text(INPUT, 3, 1, "bell\a") }
   end
 
   def test_refuses_sheets_it_cannot_splice_into
     sheet = XlsxBuilder.parts[SHEET2]
     {
-      "its cells are prefixed elements" => sheet.gsub(%r{<(/?)(worksheet|sheetData|row|c|v|f)\b}, '<\1x:\2').sub("xmlns=", "xmlns:x="),
+      "its cells can't be found" => sheet.gsub(%r{<(/?)(worksheet|sheetData|row|c|v|f)\b}, '<\1x:\2').sub("xmlns=", "xmlns:x="),
       "its cells are out of order" => sheet.sub(%r{(<c r="A2".*?</c>)(<c r="B2".*?</c>)}, '\2\1'),
       "its rows are not numbered in order" => sheet.sub(%r{(<row r="2".*?</row>)(<row r="3".*?</row>)}, '\2\1')
     }.each do |problem, xml|
@@ -338,6 +356,22 @@ class XlsxPatchTest < Minitest::Test
     end
   end
 
+  def test_text_results_agree_when_only_the_spaces_around_them_differ
+    f2 = '<c r="F2" t="str"><f>"  "&amp;A2</f><v>high</v></c>'
+    patch = patch_of(workbook(input_rows: rows_with(f2)))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_empty patch.check
+    assert_equal f2, cell(part(patch.to_xlsx_bytes, SHEET1), "F2")
+    patch.update_cell_with_text(INPUT, 2, 1, "low")
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "F2"), "<v>  low</v>"
+  end
+
+  def test_very_large_results_that_differ_disagree
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>1E+300</f><v>1</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{DISAGREES}"], patch.check
+  end
+
   def test_zero_does_not_agree_with_an_empty_string
     patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>IF(E2="","","x")</f><v>0</v></c>')))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
@@ -379,8 +413,30 @@ class XlsxPatchTest < Minitest::Test
   def test_leaves_an_implicit_intersection_inside_sumproduct
     patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUMPRODUCT(ROUND(Input!B2:B10,0))</f><v>10</v></c>')))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_equal ["#{NOT_WRITTEN}Input!F2 is or depends on an implicit intersection inside SUMPRODUCT"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Input!F2 is or depends on a SUMPRODUCT that IronCalc can calculate differently from Excel"], patch.check
     patch.to_xlsx_bytes
+  end
+
+  def test_leaves_a_criteria_function_inside_sumproduct
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUMPRODUCT((B2:B10&lt;&gt;"")*(COUNTIFS(B2:B10,B2:B10)&gt;1))</f><v>0</v></c><c r="G2" t="str"><f>IF(F2=0,"OK","double")</f><v>OK</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 10)
+    warnings = patch.check
+    assert_equal 1, warnings.size
+    assert_match(/Input!F2 \(2 cells in all\).*SUMPRODUCT/, warnings.first)
+  end
+
+  # Each cell reads the one before it, in turn one row up and one column left.
+  def test_follows_a_long_chain_across_columns
+    rows = (1..3000).map do |r|
+      b = (r == 1) ? "<f>1+1</f><v>99</v>" : "<f>A#{r - 1}</f><v>1</v>"
+      a = (r == 1) ? 'IF(B1&gt;50,"x",1)' : "B#{r}"
+      %(<row r="#{r}"><c r="A#{r}"><f>#{a}</f><v>1</v></c><c r="B#{r}">#{b}</c></row>)
+    end
+    parts = XlsxBuilder.parts
+    parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData>#{rows.join}<row r=\"3001\"><c r=\"A3001\"><f>A3000+C1</f><v>1</v></c></row></sheetData>")
+    patch = patch_of(XlsxBuilder.zip(parts))
+    patch.update_cell_with_number(TOTAL, 1, 3, 5)
+    assert_equal ["#{NOT_WRITTEN}Total!B1 (2 cells in all)#{DISAGREES}"], patch.check.map { _1.sub("Total!A3001", "Total!B1") }
   end
 
   def test_leaves_volatile_cells_and_their_dependents
@@ -441,6 +497,11 @@ class XlsxPatchTest < Minitest::Test
     assert_equal XlsxBuilder.entries(before)["xl/workbook.xml"][0], XlsxBuilder.entries(out)["xl/workbook.xml"][0]
   end
 
+  def test_full_calc_on_load_on_a_calc_pr_with_an_end_tag
+    out = edit(patch_of(workbook(calc_pr: '<calcPr calcId="1"></calcPr>'))).to_xlsx_bytes
+    assert_includes part(out, "xl/workbook.xml"), '<calcPr calcId="1" fullCalcOnLoad="1"></calcPr></workbook>'
+  end
+
   def test_full_calc_on_load_is_added_without_a_calc_pr
     out = edit(patch_of(workbook(calc_pr: ""))).to_xlsx_bytes
     assert_includes part(out, "xl/workbook.xml"), '<calcPr fullCalcOnLoad="1"/></workbook>'
@@ -492,7 +553,7 @@ class XlsxPatchTest < Minitest::Test
         [patch, at, new_value, patch.check.reject { _1.start_with?(NOT_WRITTEN) }]
       end
       # The first value cell outside an array formula's range.
-      edit = edits.find { |*, refusals| refusals.none? { _1.include?("inside the array formula range") } }
+      edit = edits.find { |*, refusals| refusals.none? { _1.include?("inside an array formula's range") } }
       skip "#{name}: no value cell outside an array formula" unless edit
       patch, at, new_value, refusals = edit
       assert_empty refusals

@@ -1094,7 +1094,8 @@ module IronCalc
   #
   # Formula results the changes alter are written back as well, except where
   # the engine's can't be trusted: cells whose cached result it disagreed with
-  # when the file was loaded, cells with a volatile function such as +TODAY+,
+  # when the file was loaded, SUMPRODUCT formulas it may not evaluate as Excel
+  # does, cells with a volatile function such as +TODAY+,
   # and every cell that depends on one of those. {#check} says which it leaves
   # as they are. Either way the workbook is marked +fullCalcOnLoad+.
   #
@@ -1209,7 +1210,7 @@ module IronCalc
     #   protected sheet (a new cell takes the row or column style, so it can be
     #   locked too), a covered cell of a merged range, a cell inside an array
     #   formula's range other than its anchor, a cell with +cm+/+vm+ metadata,
-    #   text over 32,767 characters or with characters XML can't hold.
+    #   or text over 32,767 characters.
     #
     #   Also lists, starting +"formula results not written: "+, which results
     #   may be out of date in the file because they are not written back, one
@@ -1220,16 +1221,16 @@ module IronCalc
     # @!method to_xlsx_bytes
     #   The original package with the changed cells written in. The content of
     #   every other zip entry is copied as it is. In the changed sheets only the
-    #   changed +<c>+ elements differ, plus +<dimension>+ when a new cell lands
-    #   outside it, and a row that gains a cell loses its optional +spans+.
-    #   Unchanged when nothing changed.
+    #   changed +<c>+ elements differ, and the optional +<dimension>+ of the
+    #   sheet and +spans+ of the written rows are left out. Unchanged when
+    #   nothing changed.
     #
-    #   Writing a cell's current value back is no change. Replacing a
+    #   Writing a cell's current value back is no change, except 0 and +false+,
+    #   which the engine also reads from some cells without one. Replacing a
     #   shared-string cell leaves the +<sst count>+ hint one too high.
     #   @return [String] binary xlsx bytes
     #   @raise [IronCalc::XlsxPatch::Refused] with every reason {#check} lists
     #     that stops the save
-    #   @raise [IronCalc::Error] if the output fails its own consistency check
 
     # Anchors the @!method stubs above — see {Model}.
     # @!visibility private
