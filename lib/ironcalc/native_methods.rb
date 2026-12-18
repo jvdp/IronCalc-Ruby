@@ -1092,10 +1092,11 @@ module IronCalc
   # it has in the file; a new cell takes the row's style, then the column's.
   # Text is written as an inline string, so +sharedStrings.xml+ is untouched.
   #
-  # Formula results the changes alter are written back as well, provided the
-  # engine agreed with every cached result in the file when it was loaded
-  # (volatile functions such as +TODAY+ aside); otherwise {#check} says why
-  # they aren't. Either way the workbook is marked +fullCalcOnLoad+.
+  # Formula results the changes alter are written back as well, except where
+  # the engine's can't be trusted: cells whose cached result it disagreed with
+  # when the file was loaded, cells with a volatile function such as +TODAY+,
+  # and every cell that depends on one of those. {#check} says which it leaves
+  # as they are. Either way the workbook is marked +fullCalcOnLoad+.
   #
   #   patch = IronCalc::XlsxPatch.new(bytes, "en", "UTC", "en")
   #   patch.update_cell_with_number(0, 3, 2, 250)
@@ -1210,8 +1211,10 @@ module IronCalc
     #   formula's range other than its anchor, a cell with +cm+/+vm+ metadata,
     #   text over 32,767 characters or with characters XML can't hold.
     #
-    #   Also lists, starting +"formula results not written: "+, why results
-    #   are not written back. That one doesn't stop the save.
+    #   Also lists, starting +"formula results not written: "+, which results
+    #   may be out of date in the file because they are not written back, one
+    #   line per reason.
+    #   Those don't stop the save.
     #   @return [Array<String>] empty when everything can be saved
 
     # @!method to_xlsx_bytes

@@ -19,6 +19,7 @@ mod sheet;
 mod xml;
 mod zip;
 
+use results::Trust;
 use sheet::{contains, CellWrite, SheetXml, Value as CellValue, Write};
 use zip::Package;
 
@@ -93,8 +94,7 @@ struct State {
     /// By sheet index.
     sheets: Vec<SheetXml>,
     touched: BTreeMap<(u32, i32, i32), Original>,
-    /// Why formula results aren't written, found before any change.
-    precheck: Option<String>,
+    trust: Trust,
     evaluated: bool,
 }
 
@@ -153,14 +153,14 @@ impl XlsxPatch {
             sheets.push(sheet.map_err(workbook_error)?);
         }
         model.evaluate();
-        let precheck = results::precheck(&model, &sheets);
+        let trust = Trust::new(&model, &sheets);
         Ok(XlsxPatch {
             model: Model::new(model),
             state: RefCell::new(State {
                 package,
                 sheets,
                 touched: BTreeMap::new(),
-                precheck,
+                trust,
                 evaluated: true,
             }),
         })
@@ -426,28 +426,20 @@ impl XlsxPatch {
             return Ok(plan);
         }
 
-        match &state.precheck {
-            Some(reason) => plan.warnings.push(reason.clone()),
-            None => match results::changed(&model, &state.sheets) {
-                Ok(changed) => {
-                    for (sheet, cells) in changed.into_iter().enumerate() {
-                        if cells.is_empty() {
-                            continue;
-                        }
-                        let sheet_writes = writes.entry(sheet).or_default();
-                        sheet_writes.extend(cells.into_iter().map(|((row, column), value)| {
-                            CellWrite {
-                                row,
-                                column,
-                                style: 0,
-                                write: Write::Result(value),
-                            }
-                        }));
-                        sheet_writes.sort_by_key(|w| (w.row, w.column));
-                    }
-                }
-                Err(reason) => plan.warnings.push(reason),
-            },
+        let (changed, warnings) = state.trust.changed(&model, &state.sheets);
+        plan.warnings = warnings;
+        for (sheet, cells) in changed.into_iter().enumerate() {
+            if cells.is_empty() {
+                continue;
+            }
+            let sheet_writes = writes.entry(sheet).or_default();
+            sheet_writes.extend(cells.into_iter().map(|((row, column), value)| CellWrite {
+                row,
+                column,
+                style: 0,
+                write: Write::Result(value),
+            }));
+            sheet_writes.sort_by_key(|w| (w.row, w.column));
         }
 
         let mut locked: Option<Vec<bool>> = None;

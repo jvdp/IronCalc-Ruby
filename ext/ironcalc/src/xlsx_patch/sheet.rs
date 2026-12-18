@@ -359,7 +359,8 @@ fn tag_attributes(xml: &[u8]) -> Result<Vec<Attribute>, String> {
 pub(crate) enum Write {
     /// A value cell's new value.
     Value(Value),
-    /// A formula cell's new cached result.
+    /// The new cached result of a formula cell or a cell in an array
+    /// formula's range.
     Result(Value),
 }
 

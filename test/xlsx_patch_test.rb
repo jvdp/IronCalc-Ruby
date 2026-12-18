@@ -10,6 +10,8 @@ class XlsxPatchTest < Minitest::Test
   SHEET1 = "xl/worksheets/sheet1.xml".freeze
   SHEET2 = "xl/worksheets/sheet2.xml".freeze
   NOT_WRITTEN = "formula results not written: ".freeze
+  DISAGREES = " is or depends on a result IronCalc and the file disagree on".freeze
+  VOLATILE = " is or depends on a volatile function (TODAY, NOW, RAND, ...)".freeze
 
   def workbook(descriptors: false, comment: "", **parts)
     XlsxBuilder.zip(XlsxBuilder.parts(**parts), descriptors: descriptors, comment: comment)
@@ -281,17 +283,51 @@ class XlsxPatchTest < Minitest::Test
     assert_empty patch.check
   end
 
-  def test_skips_write_back_when_the_engine_disagrees_with_the_file
+  def test_leaves_results_the_engine_disagrees_on_and_writes_the_others
     parts = XlsxBuilder.parts
     parts[SHEET2] = parts[SHEET2].sub("<v>10</v>", "<v>999</v>")
     patch = patch_of(XlsxBuilder.zip(parts))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_equal ["#{NOT_WRITTEN}Total!A1 differs from the file"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Total!A1#{DISAGREES}"], patch.check
     out = patch.to_xlsx_bytes
     assert_equal '<c r="B3" s="1"><v>250</v></c>', cell(part(out, SHEET1), "B3")
     assert_includes cell(part(out, SHEET2), "A1"), "<v>999</v>"
-    assert_includes cell(part(out, SHEET1), "C3"), "<v>0</v>"
+    assert_includes cell(part(out, SHEET1), "C3"), "<v>22.5</v>"
     assert_includes part(out, "xl/workbook.xml"), '<calcPr calcId="191029" fullCalcOnLoad="1"/>'
+  end
+
+  # F2 holds a wrong cached result and doubles B3. Every other cell reads it in
+  # another way, agrees with the file, and changes with B3.
+  def test_leaves_every_cell_that_depends_on_an_untrusted_one
+    formulas = {
+      "F2" => ["B3*2", 999], "F3" => ["F4+1", 2], "F4" => ["F2*1+1", 1], "F5" => ["SUM(E2:G2)", 0], "F6" => ["SUM($F:$F)", nil],
+      "G3" => ["SUM(doubled)", 0], "G4" => ['IF(TRUE,-Input!F2&"")', "0"], "G5" => ["INDEX(A1:H9,2,6)", 0], "G6" => ["OFFSET(E2,0,1)", 0],
+      "G7" => ['INDIRECT("F"&2)', 0], "G8" => ['SUMIF(G2:H3,"",E2)', 0], "G9" => ["LET(x,F2,x+1)", 1], "H9" => ["B3+1", 1]
+    }.except("F6")
+    cells = formulas.map do |ref, (formula, value)|
+      [ref, %(<c r="#{ref}"#{' t="str"' if value.is_a?(String)}><f>#{formula.gsub("&", "&amp;").sub("LET(x,F2,x", "_xlfn.LET(_xlpm.x,F2,_xlpm.x")}</f><v>#{value}</v></c>)]
+    end
+    rows = cells.group_by { |ref, _| ref[/\d+/] }.reduce(XlsxBuilder.input_rows_xml) do |xml, (row, group)|
+      xml.sub(%r{(<row r="#{row}".*?)</row>}) { "#{$1}#{group.map(&:last).join}</row>" }
+    end
+    parts = XlsxBuilder.parts(input_rows: rows)
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].sub("<definedNames>", '<definedNames><definedName name="doubled">Input!$F$2</definedName>')
+    bytes = XlsxBuilder.zip(parts)
+    patch = patch_of(bytes)
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    patch.evaluate
+    formulas.each { |ref, (_, value)| refute_equal value, patch.get_cell_value_by_index(INPUT, ref[/\d+/].to_i, ref.ord - 64), ref }
+    assert_equal ["#{NOT_WRITTEN}Input!F2 (11 cells in all)#{DISAGREES}"], patch.check
+    out = part(patch.to_xlsx_bytes, SHEET1)
+    cells.each { |ref, xml| assert_equal xml, cell(out, ref) unless ref == "H9" }
+    assert_equal '<c r="H9"><f>B3+1</f><v>251</v></c>', cell(out, "H9")
+  end
+
+  def test_writes_dynamic_references_when_every_result_is_trusted
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>OFFSET(A2,1,1)+INDIRECT("B3")</f><v>0</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_empty patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "F2"), "<v>500</v>"
   end
 
   def test_an_empty_text_result_agrees_with_an_empty_string
@@ -305,10 +341,10 @@ class XlsxPatchTest < Minitest::Test
   def test_zero_does_not_agree_with_an_empty_string
     patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>IF(E2="","","x")</f><v>0</v></c>')))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_equal ["#{NOT_WRITTEN}Input!F2 differs from the file"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{DISAGREES}"], patch.check
     patch = patch_of(workbook(input_rows: rows_with('<c r="F2" t="str"><f>E2*1</f><v></v></c>')))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_equal ["#{NOT_WRITTEN}Input!F2 differs from the file"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{DISAGREES}"], patch.check
   end
 
   def test_text_results_use_excel_escapes_for_characters_xml_cannot_hold
@@ -330,36 +366,52 @@ class XlsxPatchTest < Minitest::Test
 
   # The engine loads a typed cell with no value (`t="n"`, as openpyxl writes
   # empty inputs) as 0, so COUNTA over such cells disagrees with the file.
-  def test_typed_empty_cells_switch_write_back_off
+  def test_typed_empty_cells_leave_counts_over_them_unwritten
     rows = XlsxBuilder.input_rows_xml.gsub(%r{<c r="(A\d+)" s="1"/>}, '<c r="\\1" s="1" t="n"/>')
     patch = patch_of(workbook(input_rows: rows))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_equal ["#{NOT_WRITTEN}Total!D1 differs from the file"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Total!D1#{DISAGREES}"], patch.check
     out = patch.to_xlsx_bytes
     assert_equal '<c r="B3" s="1"><v>250</v></c>', cell(part(out, SHEET1), "B3")
     assert_equal '<c r="A4" s="1" t="n"/>', cell(part(out, SHEET1), "A4")
   end
 
-  def test_skips_write_back_for_an_implicit_intersection_inside_sumproduct
+  def test_leaves_an_implicit_intersection_inside_sumproduct
     patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUMPRODUCT(ROUND(Input!B2:B10,0))</f><v>10</v></c>')))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_equal ["#{NOT_WRITTEN}Input!F2 has an implicit intersection inside SUMPRODUCT"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Input!F2 is or depends on an implicit intersection inside SUMPRODUCT"], patch.check
     patch.to_xlsx_bytes
   end
 
-  def test_volatile_cells_pass_the_pre_check_and_are_written
-    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>TODAY()</f><v>1</v></c>')))
+  def test_leaves_volatile_cells_and_their_dependents
+    cells = ['<c r="F2"><f>TODAY()</f><v>1</v></c>', '<c r="G2"><f>F2+B3</f><v>1</v></c>', '<c r="H2"><f>B3+1</f><v>1</v></c>']
+    patch = patch_of(workbook(input_rows: rows_with(cells.join)))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_empty patch.check
-    today = (Time.now.utc.to_date - Date.new(1899, 12, 30)).to_i
-    assert_equal %(<c r="F2"><f>TODAY()</f><v>#{today}</v></c>), cell(part(patch.to_xlsx_bytes, SHEET1), "F2")
+    assert_equal ["#{NOT_WRITTEN}Input!F2 (2 cells in all)#{VOLATILE}"], patch.check
+    out = part(patch.to_xlsx_bytes, SHEET1)
+    assert_equal cells[0], cell(out, "F2")
+    assert_equal cells[1], cell(out, "G2")
+    assert_equal '<c r="H2"><f>B3+1</f><v>251</v></c>', cell(out, "H2")
   end
 
-  def test_skips_write_back_when_a_spill_range_changes
+  def test_writes_the_results_of_an_array_formula
     patch = patch_of
     patch.update_cell_with_number(TOTAL, 3, 1, 5)
-    assert_equal ["#{NOT_WRITTEN}Total!C3, in an array formula's range, changes"], patch.check
-    assert_includes cell(part(patch.to_xlsx_bytes, SHEET2), "C2"), "<v>6</v>"
+    assert_empty patch.check
+    out = patch.to_xlsx_bytes
+    assert_equal '<c r="C3"><v>15</v></c>', cell(part(out, SHEET2), "C3")
+    assert_equal 15.0, reload(out).get_cell_value_by_index(TOTAL, 3, 3)
+  end
+
+  def test_leaves_an_array_formula_whose_range_changes
+    rows = rows_with('<c r="F2" cm="1"><f t="array" ref="F2:F3">_xlfn.SEQUENCE(B2-8)</f><v>1</v></c><c r="G2"><f>SUM(F2:F9)+B2</f><v>13</v></c>')
+      .sub(%r{(<row r="3".*?)</row>}, '\1<c r="F3"><v>2</v></c></row>')
+    patch = patch_of(workbook(input_rows: rows))
+    patch.update_cell_with_number(INPUT, 2, 2, 11)
+    assert_equal ["#{NOT_WRITTEN}Input!G2 is or depends on an array formula whose range changes, or an error xlsx can't hold"], patch.check
+    out = part(patch.to_xlsx_bytes, SHEET1)
+    assert_includes cell(out, "G2"), "<v>13</v>"
+    assert_includes cell(out, "C2"), "<v>2.31</v>"
   end
 
   # --- Package -------------------------------------------------------------------
@@ -450,7 +502,13 @@ class XlsxPatchTest < Minitest::Test
       edited = "#{("A".."XFD").first(at[2]).last}#{at[1]}"
       changed = before.keys.select { before[_1] != after[_1] }
       changed.grep(%r{^xl/worksheets/[^/]+\.xml$}).each do |sheet|
-        assert_only_cells_changed(before[sheet][1], after[sheet][1]) { |ref, cell| ref == edited || cell&.include?("<f") }
+        arrays = before[sheet][1].scan(/<f t="array"[^>]* ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/)
+        assert_only_cells_changed(before[sheet][1], after[sheet][1]) do |ref, cell|
+          column, row = ref.scan(/[A-Z]+|\d+/)
+          ref == edited || cell&.include?("<f") || arrays.any? do |c1, r1, c2, r2|
+            (r1.to_i..r2.to_i).cover?(row.to_i) && (c1..c2).to_a.include?(column)
+          end
+        end
       end
       assert_empty changed.grep_v(%r{^xl/worksheets/[^/]+\.xml$}) - ["xl/workbook.xml"]
     end
