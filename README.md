@@ -172,6 +172,28 @@ spreadsheet application should open. The constructors take
 `(name_or_path, locale, tz, language_id)`, except that the bytes variants take
 the bytes first, and the icalc ones need only the language.
 
+### Saving value changes into the original file
+
+`to_xlsx_bytes` writes only what IronCalc models, so pictures, charts, data
+validation and protection in a workbook you didn't make are lost.
+`IronCalc::XlsxPatch` saves value changes into the original file instead,
+copying everything else byte for byte:
+
+```ruby
+patch = IronCalc::XlsxPatch.new(File.binread("in.xlsx"), "en", "UTC", "en")
+patch.update_cell_with_number(0, 3, 2, 250)
+patch.update_cell_with_text(0, 3, 1, "low")
+patch.check
+File.binwrite("out.xlsx", patch.to_xlsx_bytes)
+```
+
+It offers the value setters (`update_cell_with_number`, `_text`, `_bool`,
+`range_clear_contents`) and the readers, and refuses to save a change it can't
+keep, such as one to a formula cell or a locked cell on a protected sheet:
+`check` lists the reasons, and `to_xlsx_bytes` raises
+`IronCalc::XlsxPatch::Refused`. Formula results that change are written back
+when IronCalc agreed with the file's cached results before the change.
+
 ### Utilities
 
 ```ruby
