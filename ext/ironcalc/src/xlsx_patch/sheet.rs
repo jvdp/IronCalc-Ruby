@@ -611,29 +611,20 @@ fn cell_xml(part: &[u8], write: &CellWrite, existing: Option<&CellXml>) -> Optio
     ))
 }
 
-fn single_span(attributes: &[Attribute]) -> Option<(i32, i32)> {
-    let spans = xml::find(attributes, "spans")?.value();
-    let (from, to) = spans.split_once(':')?;
-    Some((from.parse().ok()?, to.parse().ok()?))
-}
-
-fn with_spans(attributes: &[Attribute], from: i32, to: i32) -> Vec<Attribute> {
+fn without_spans(attributes: &[Attribute]) -> Vec<Attribute> {
     attributes
         .iter()
+        .filter(|a| a.key != "spans")
         .map(|a| Attribute {
             key: a.key.clone(),
-            raw: if a.key == "spans" {
-                format!("{from}:{to}")
-            } else {
-                a.raw.clone()
-            },
+            raw: a.raw.clone(),
         })
         .collect()
 }
 
 /// The part with the writes made, sorted by row and column. Only the written
-/// `<c>` elements change, plus `<dimension>` and a row's single `spans` when a
-/// new cell lands outside them, and the rows that are new.
+/// `<c>` elements change, plus `<dimension>` when a new cell lands outside it, the
+/// `spans` of a row that gains a cell, and the rows that are new.
 pub(crate) fn patch(
     part: &[u8],
     sheet: &SheetXml,
@@ -672,7 +663,7 @@ pub(crate) fn patch(
         match existing_row {
             Some(row) => {
                 let mut appended = String::new();
-                let mut new_columns = Vec::new();
+                let mut gains_a_cell = false;
                 let mut cell_edits = Vec::new();
                 for write in group {
                     let existing = sheet.cells.get(&(write.row, write.column));
@@ -682,7 +673,7 @@ pub(crate) fn patch(
                     match existing {
                         Some(cell) => cell_edits.push((cell.range.clone(), text)),
                         None => {
-                            new_columns.push(write.column);
+                            gains_a_cell = true;
                             let at = row
                                 .cells
                                 .iter()
@@ -696,29 +687,16 @@ pub(crate) fn patch(
                         }
                     }
                 }
-                let mut attributes = None;
-                if let (Some((from, to)), Some(&low), Some(&high)) = (
-                    single_span(&row.attributes),
-                    new_columns.iter().min(),
-                    new_columns.iter().max(),
-                ) {
-                    if low < from || high > to {
-                        attributes = Some(with_spans(&row.attributes, from.min(low), to.max(high)));
-                    }
+                // `spans` is an optional hint.
+                if gains_a_cell {
+                    let tag = xml::start_tag(&row.name, &without_spans(&row.attributes), false);
+                    let text = match row.empty {
+                        true => format!("{tag}{appended}</{}>", row.name),
+                        false => tag,
+                    };
+                    edits.push((row.open.clone(), text));
                 }
-                if row.empty {
-                    if !appended.is_empty() {
-                        let attributes = attributes.as_deref().unwrap_or(&row.attributes);
-                        let tag = xml::start_tag(&row.name, attributes, false);
-                        edits.push((row.open.clone(), format!("{tag}{appended}</{}>", row.name)));
-                    }
-                } else {
-                    if let Some(attributes) = attributes {
-                        edits.push((
-                            row.open.clone(),
-                            xml::start_tag(&row.name, &attributes, false),
-                        ));
-                    }
+                if !row.empty {
                     edits.extend(cell_edits);
                 }
             }
@@ -730,12 +708,7 @@ pub(crate) fn patch(
                 if cells.is_empty() {
                     continue;
                 }
-                let from = group.first().map_or(1, |w| w.column);
-                let to = group.last().map_or(1, |w| w.column);
-                let text = format!(
-                    "<row r=\"{row_number}\" spans=\"{from}:{to}\">{}</row>",
-                    cells.concat()
-                );
+                let text = format!("<row r=\"{row_number}\">{}</row>", cells.concat());
                 if sheet_data.empty {
                     new_rows_for_empty_sheet_data.push_str(&text);
                 } else {

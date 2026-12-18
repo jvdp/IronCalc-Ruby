@@ -116,7 +116,7 @@ class XlsxPatchTest < Minitest::Test
     assert_equal '<c r="D4" s="2"><v>46082</v></c>', cell(sheet1, "D4")
     assert_equal '<c r="B2" s="1"/>', cell(sheet1, "B2")
     sheet2 = part(out, SHEET2)
-    assert_includes sheet2, '<row r="12" spans="3:3"><c r="C12" t="b"><v>1</v></c></row></sheetData>'
+    assert_includes sheet2, '<row r="12"><c r="C12" t="b"><v>1</v></c></row></sheetData>'
     assert_includes sheet2, '<c r="E2" t="inlineStr"><is><t xml:space="preserve">  padded </t></is></c></row>'
     assert_includes sheet2, '<dimension ref="A1:E12"/>'
 
@@ -135,7 +135,7 @@ class XlsxPatchTest < Minitest::Test
     patch.update_cell_with_number(INPUT, 5, 6, 3.5)
     out = patch.to_xlsx_bytes
     assert_equal '<c r="F5" s="3"><v>3.5</v></c>', cell(part(out, SHEET1), "F5")
-    assert_includes part(out, SHEET1), '<row r="5" spans="1:6">'
+    assert_includes part(out, SHEET1), '<row r="5"><c r="A5"'
   end
 
   def test_text_that_looks_like_a_number_or_formula_stays_text
@@ -386,7 +386,7 @@ class XlsxPatchTest < Minitest::Test
     parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData/>")
     patch = patch_of(XlsxBuilder.zip(parts))
     patch.update_cell_with_number(TOTAL, 4, 2, 7)
-    assert_includes part(patch.to_xlsx_bytes, SHEET2), '<sheetData><row r="4" spans="2:2"><c r="B4"><v>7</v></c></row></sheetData>'
+    assert_includes part(patch.to_xlsx_bytes, SHEET2), '<sheetData><row r="4"><c r="B4"><v>7</v></c></row></sheetData>'
 
     rows = XlsxBuilder.input_rows_xml.sub(%r{<row r="6".*?</row>}, '<row r="6" ht="20" customHeight="1"/>')
     patch = patch_of(workbook(input_rows: rows, protection: ""))

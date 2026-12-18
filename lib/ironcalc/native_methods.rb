@@ -1215,10 +1215,11 @@ module IronCalc
     #   @return [Array<String>] empty when everything can be saved
 
     # @!method to_xlsx_bytes
-    #   The original package with the changed cells written in: the content of
-    #   every other zip entry is copied as it is, and in the changed sheets only the changed
-    #   +<c>+ elements differ (plus +<dimension>+ and a row's +spans+ when a
-    #   new cell lands outside them). Unchanged when nothing changed.
+    #   The original package with the changed cells written in. The content of
+    #   every other zip entry is copied as it is. In the changed sheets only the
+    #   changed +<c>+ elements differ, plus +<dimension>+ when a new cell lands
+    #   outside it, and a row that gains a cell loses its optional +spans+.
+    #   Unchanged when nothing changed.
     #
     #   Writing a cell's current value back is no change. Replacing a
     #   shared-string cell leaves the +<sst count>+ hint one too high.
