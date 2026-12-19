@@ -1,13 +1,15 @@
+use std::io::Cursor;
+
 use magnus::value::Lazy;
 use magnus::{function, method, prelude::*, Error, RHash, RString, Ruby};
 
-use xlsx::base::expressions::parser::{static_analysis::add_implicit_intersection, Node};
 use xlsx::base::expressions::types::ParsedReference;
 use xlsx::base::expressions::utils;
 use xlsx::base::language::get_language;
 use xlsx::base::{get_all_timezones, get_supported_locales};
 use xlsx::base::types::Workbook;
 use xlsx::base::{Model as CoreModel, UserModel as CoreUserModel};
+use xlsx::export::save_xlsx_to_writer;
 use xlsx::import;
 
 mod error;
@@ -220,13 +222,20 @@ fn all_timezones() -> Vec<String> {
     get_all_timezones()
 }
 
-/// Fills the tables the engine fills on first use. A process forked while
-/// another thread fills one waits for it forever, and that thread can be a load.
-fn fill_engine_tables() {
-    let _ = get_supported_locales();
-    let _ = get_language("en");
-    let mut name = Node::DefinedNameKind(Default::default());
-    add_implicit_intersection(&mut name, true);
+/// Saves and loads a small workbook, so that the tables the engine builds on
+/// first use exist before any load runs without the lock. A process forked
+/// while another thread builds one would wait for it forever. `=@input` is the
+/// kind of formula that needs the range pattern.
+fn warm_up_engine() -> Result<(), String> {
+    let mut model = CoreModel::new_empty("warm-up", "en", "UTC", "en")?;
+    model.new_defined_name("input", None, "Sheet1!$A$1")?;
+    model.set_user_input(0, 1, 2, "=@input".to_string())?;
+    model.evaluate();
+    let xlsx = save_xlsx_to_writer(&model, Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
+    let workbook = import::load_from_xlsx_bytes(xlsx.get_ref(), "warm-up", "en", "UTC")
+        .map_err(|e| e.to_string())?;
+    CoreModel::from_workbook(workbook, "en")?;
+    Ok(())
 }
 
 /// Registers native methods. The Ruby name is the Rust method name; the number
@@ -247,7 +256,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     // Ensure the IronCalc::Error exception class exists.
     Lazy::force(&IRONCALC_ERROR, ruby);
 
-    fill_engine_tables();
+    warm_up_engine().map_err(workbook_error)?;
 
     // Top-level constructors.
     module.define_module_function("create", function!(create, 4))?;

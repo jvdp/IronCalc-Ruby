@@ -3,6 +3,7 @@ require "ironcalc"
 require "open3"
 require "timeout"
 require "tmpdir"
+require_relative "fixtures_helper"
 
 # Loading runs without Ruby's global lock.
 class LoadThreadsTest < Minitest::Test
@@ -99,20 +100,46 @@ class LoadThreadsTest < Minitest::Test
     assert_equal 1.0, load_xlsx.get_cell_value_by_index(0, 1, 1)
   end
 
+  # The tables the engine builds on first use. `warm_up_engine` in lib.rs must
+  # build each of them: check that it does before adding one here.
+  ENGINE_TABLES = %w[LANGUAGES LOCALES RANGE_REFERENCE_REGEX].freeze
+  LOCKS = /\b(OnceLock|LazyLock|OnceCell|Mutex|RwLock|Condvar|Once|Lazy|lazy_static)\b/
+
+  def test_the_engine_has_no_other_tables
+    tests = FixturesHelper.dir or skip "engine source not available"
+    crate = File.dirname(tests)
+    sources = [crate, crate.sub(/ironcalc-(?=[^\/]*\z)/, "ironcalc_base-")].flat_map do |dir|
+      files = Dir[File.join(dir, "src", "**", "*.rs")]
+      refute_empty files, "no source in #{dir}"
+      files.reject { _1.delete_prefix(dir).match?(/\/tests?(\/|\.rs)/) }
+    end
+    lines = sources.flat_map { File.readlines(_1, chomp: true) }
+      .map(&:strip).grep(LOCKS).grep_v(/\A(use|\/\/)/)
+    assert_equal ENGINE_TABLES, lines.map { _1[/static (?:ref )?(\w+)/, 1] || _1 }.uniq.sort
+  end
+
   # A child forked during the process's first load can load too. Each trial
-  # starts from a process that has loaded nothing.
+  # starts from a process that has loaded nothing, and forks a little later in
+  # the load. The fixture's formulas need every one of the ENGINE_TABLES.
   def test_a_fork_during_the_first_load
     skip "no fork" unless Process.respond_to?(:fork)
+    path = FixturesHelper.calc_test_files.find { File.basename(_1) == "defined_names.xlsx" }
+    skip "engine fixtures not available" unless path
     script = <<~'RUBY'
       require "ironcalc"
-      bytes = $stdin.binmode.read
+      TRIALS = 200
+      path = ARGV.fetch(0)
+      load = -> { IronCalc.load_from_xlsx(path, "en", "UTC", "en") }
       now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
-      60.times do |i|
+      reader, writer = IO.pipe
+      Process.wait(fork { (start = now.call) && load.call && writer.puts(now.call - start) })
+      duration = reader.gets.to_f
+      TRIALS.times do |i|
         trial = fork do
-          loader = Thread.new { IronCalc.load_from_bytes(bytes, "en") }
+          loader = Thread.new(&load)
           start = now.call
-          Thread.pass while now.call - start < i * 0.00002
-          child = fork { IronCalc.load_from_bytes(bytes, "en") && exit!(0) }
+          Thread.pass while now.call - start < duration * i / TRIALS
+          child = fork { load.call && exit!(0) }
           Thread.new { sleep(10) && Process.kill(:KILL, child) }
           Process.wait(child)
           loaded = $?.success?
@@ -123,9 +150,8 @@ class LoadThreadsTest < Minitest::Test
         abort "the child hung in trial #{i}" unless $?.success?
       end
     RUBY
-    bytes = IronCalc.create("small", *SETTINGS).to_bytes
-    command = [RbConfig.ruby, *$LOAD_PATH.map { "-I#{_1}" }, "-e", script]
-    out, status = Open3.capture2e(*command, stdin_data: bytes, binmode: true)
+    command = [RbConfig.ruby, *$LOAD_PATH.map { "-I#{_1}" }, "-e", script, path]
+    out, status = Open3.capture2e(*command)
     assert status.success?, out
   end
 end
