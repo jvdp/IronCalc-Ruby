@@ -1217,7 +1217,9 @@ module IronCalc
     #   Also lists, starting +"formula results not written: "+, which results
     #   may be out of date in the file because they are not written back, one
     #   line per reason.
-    #   Those don't stop the save.
+    #   Those don't stop the save. It can miss one in a workbook with empty cells
+    #   marked as numbers (`<c t="n"></c>`, as openpyxl writes them), which the
+    #   engine reads as 0.
     #   @return [Array<String>] empty when everything can be saved
 
     # @!method to_xlsx_bytes
