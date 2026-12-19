@@ -3,6 +3,7 @@ require "ironcalc"
 require "open3"
 require "timeout"
 require "tmpdir"
+require "zlib"
 require_relative "fixtures_helper"
 
 # Loading runs without Ruby's global lock.
@@ -98,6 +99,44 @@ class LoadThreadsTest < Minitest::Test
     self.class.xlsx
     assert_raises(Timeout::Error) { Timeout.timeout(0.02) { load_xlsx } }
     assert_equal 1.0, load_xlsx.get_cell_value_by_index(0, 1, 1)
+  end
+
+  # A zip with uncompressed entries.
+  def zip(parts)
+    directory = "".b
+    body = parts.each_with_object("".b) do |(name, data), out|
+      fields = [0, 0, 0, 0x21, Zlib.crc32(data), data.bytesize, data.bytesize, name.bytesize, 0]
+      directory << [0x02014b50, 20, 20, *fields, 0, 0, 0, 0, out.bytesize].pack("VvvvvvvVVVvvvvvVV") << name
+      out << [0x04034b50, 20, *fields].pack("VvvvvvVVVvv") << name << data
+    end
+    body + directory + [0x06054b50, 0, 0, parts.size, parts.size, directory.bytesize, body.bytesize, 0].pack("VvvvvVVv")
+  end
+
+  # A panic in the engine is raised even when an interrupt arrives in the same
+  # load. The engine panics on a workbook with a defined name and no sheets,
+  # after it has read the strings, which take longer than the timeout.
+  def test_an_interrupt_does_not_hide_a_panic
+    main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    xlsx = zip(
+      "xl/sharedStrings.xml" => "<sst #{main}>#{"<si><t>text</t></si>" * 400_000}</sst>",
+      "xl/workbook.xml" => %(<workbook #{main}><sheets/><definedNames><definedName name="a">1</definedName></definedNames></workbook>),
+      "xl/_rels/workbook.xml.rels" => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>',
+      "xl/styles.xml" => "<styleSheet #{main}><fonts/><fills/><borders/><cellStyleXfs/><cellXfs/><cellStyles/></styleSheet>"
+    )
+    script = <<~'RUBY'
+      require "ironcalc"
+      require "timeout"
+      bytes = $stdin.binmode.read
+      begin
+        Timeout.timeout(0.02) { IronCalc.load_from_xlsx_bytes(bytes, "x", "en", "UTC", "en") }
+      rescue Exception => e
+        puts "rescued #{e.class}: #{e.message}"
+      end
+    RUBY
+    command = [RbConfig.ruby, *$LOAD_PATH.map { "-I#{_1}" }, "-e", script]
+    out, = Open3.capture2e(*command, stdin_data: xlsx, binmode: true)
+    assert_includes out, "fatal"
+    refute_includes out, "Timeout::Error"
   end
 
   # The tables the engine builds on first use. `warm_up_engine` in lib.rs must

@@ -94,7 +94,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `model.rs` — `IronCalc::Model`, the raw API, plus shared conversions (`to_ruby` / `from_ruby` for serde structs, colors, defined names).
   - `user_model.rs` — `IronCalc::UserModel`, the user API.
   - `error.rs` — `IronCalc::Error` exception (`Lazy<ExceptionClass>`), via `workbook_error`.
-  - `gvl.rs` — `without_gvl`, which the load functions run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
+  - `gvl.rs` — `call_without_gvl`, which the load functions run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.

@@ -18,7 +18,7 @@ mod model;
 mod user_model;
 
 use error::{workbook_error, IRONCALC_ERROR};
-use gvl::without_gvl;
+use gvl::call_without_gvl;
 use model::Model;
 use user_model::UserModel;
 
@@ -51,7 +51,7 @@ fn read_xlsx(
     language_id: String,
 ) -> Result<CoreModel<'static>, Error> {
     let language = language(&language_id)?;
-    without_gvl(move || import::load_from_xlsx(&file_path, &locale, &tz, language))?
+    call_without_gvl(move || import::load_from_xlsx(&file_path, &locale, &tz, language))?
         .map_err(workbook_error)
 }
 
@@ -64,7 +64,7 @@ fn read_xlsx_bytes(
 ) -> Result<CoreModel<'static>, Error> {
     // Copied, as another thread can change the String during the load.
     let raw = unsafe { bytes.as_slice() }.to_vec();
-    without_gvl(move || {
+    call_without_gvl(move || {
         let workbook = import::load_from_xlsx_bytes(&raw, &name, &locale, &tz)
             .map_err(|e| e.to_string())?;
         CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
@@ -74,12 +74,12 @@ fn read_xlsx_bytes(
 
 fn read_icalc(file_name: String, language_id: String) -> Result<CoreModel<'static>, Error> {
     let language = language(&language_id)?;
-    without_gvl(move || import::load_from_icalc(&file_name, language))?.map_err(workbook_error)
+    call_without_gvl(move || import::load_from_icalc(&file_name, language))?.map_err(workbook_error)
 }
 
 fn read_bytes(bytes: RString, language_id: String) -> Result<CoreModel<'static>, Error> {
     let raw = unsafe { bytes.as_slice() }.to_vec();
-    without_gvl(move || {
+    call_without_gvl(move || {
         let workbook: Workbook = bitcode::decode(&raw).map_err(|e| e.to_string())?;
         CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
     })?

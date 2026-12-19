@@ -13,7 +13,7 @@ struct Call<F, T> {
 }
 
 /// Runs `work` while other Ruby threads run. `Send` keeps Ruby values out of it.
-pub(crate) fn without_gvl<F, T>(work: F) -> Result<T, Error>
+pub(crate) fn call_without_gvl<F, T>(work: F) -> Result<T, Error>
 where
     F: FnOnce() -> T + Send,
     T: Send,
@@ -34,13 +34,15 @@ where
     };
     // Ruby handles interrupts (Thread#kill, Timeout) around the call by jumping
     // out of it, which `protect` turns into an error.
-    protect(|| {
+    let interrupt = protect(|| {
         let data = (&raw mut call).cast();
         unsafe { rb_thread_call_without_gvl(Some(run::<F, T>), data, None, null_mut()) };
         Qnil.into()
-    })?;
-    match call.result.expect("Ruby runs the work or raises") {
-        Ok(result) => Ok(result),
-        Err(panic) => resume_unwind(panic),
+    });
+    match (call.result, interrupt) {
+        (Some(Err(panic)), _) => resume_unwind(panic),
+        (_, Err(interrupt)) => Err(interrupt),
+        (Some(Ok(result)), Ok(_)) => Ok(result),
+        (None, Ok(_)) => unreachable!("Ruby runs the work or raises"),
     }
 }
