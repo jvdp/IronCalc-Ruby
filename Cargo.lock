@@ -390,6 +390,7 @@ dependencies = [
  "bitcode",
  "ironcalc",
  "magnus",
+ "rb-sys",
  "serde",
  "serde_magnus",
 ]

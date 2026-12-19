@@ -8,7 +8,8 @@ name = "ironcalc_ruby"
 crate-type = ["cdylib"]
 
 [dependencies]
-magnus = "0.8"
+magnus = { version = "0.8", features = ["rb-sys"] }
+rb-sys = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_magnus = "0.11"
 bitcode = "0.6.8"

@@ -10,10 +10,12 @@ use xlsx::base::{Model as CoreModel, UserModel as CoreUserModel};
 use xlsx::import;
 
 mod error;
+mod gvl;
 mod model;
 mod user_model;
 
 use error::{workbook_error, IRONCALC_ERROR};
+use gvl::without_gvl;
 use model::Model;
 use user_model::UserModel;
 
@@ -37,6 +39,50 @@ fn new_empty(
     Ok(model)
 }
 
+// Loading, without Ruby's global lock: it can take seconds ----------------
+
+fn read_xlsx(
+    file_path: String,
+    locale: String,
+    tz: String,
+    language_id: String,
+) -> Result<CoreModel<'static>, Error> {
+    let language = language(&language_id)?;
+    without_gvl(move || import::load_from_xlsx(&file_path, &locale, &tz, language))?
+        .map_err(workbook_error)
+}
+
+fn read_xlsx_bytes(
+    bytes: RString,
+    name: String,
+    locale: String,
+    tz: String,
+    language_id: String,
+) -> Result<CoreModel<'static>, Error> {
+    // Copied, as another thread can change the String during the load.
+    let raw = unsafe { bytes.as_slice() }.to_vec();
+    without_gvl(move || {
+        let workbook = import::load_from_xlsx_bytes(&raw, &name, &locale, &tz)
+            .map_err(|e| e.to_string())?;
+        CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
+    })?
+    .map_err(workbook_error)
+}
+
+fn read_icalc(file_name: String, language_id: String) -> Result<CoreModel<'static>, Error> {
+    let language = language(&language_id)?;
+    without_gvl(move || import::load_from_icalc(&file_name, language))?.map_err(workbook_error)
+}
+
+fn read_bytes(bytes: RString, language_id: String) -> Result<CoreModel<'static>, Error> {
+    let raw = unsafe { bytes.as_slice() }.to_vec();
+    without_gvl(move || {
+        let workbook: Workbook = bitcode::decode(&raw).map_err(|e| e.to_string())?;
+        CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
+    })?
+    .map_err(workbook_error)
+}
+
 // Top-level constructors --------------------------------------------------
 
 fn create(name: String, locale: String, tz: String, language_id: String) -> Result<Model, Error> {
@@ -49,9 +95,7 @@ fn load_from_xlsx(
     tz: String,
     language_id: String,
 ) -> Result<Model, Error> {
-    let model = import::load_from_xlsx(&file_path, &locale, &tz, language(&language_id)?)
-        .map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_xlsx(file_path, locale, tz, language_id)?))
 }
 
 fn load_from_xlsx_bytes(
@@ -61,25 +105,15 @@ fn load_from_xlsx_bytes(
     tz: String,
     language_id: String,
 ) -> Result<Model, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook =
-        import::load_from_xlsx_bytes(&raw, &name, &locale, &tz).map_err(workbook_error)?;
-    let model =
-        CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_xlsx_bytes(bytes, name, locale, tz, language_id)?))
 }
 
 fn load_from_icalc(file_name: String, language_id: String) -> Result<Model, Error> {
-    let model =
-        import::load_from_icalc(&file_name, language(&language_id)?).map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_icalc(file_name, language_id)?))
 }
 
 fn load_from_bytes(bytes: RString, language_id: String) -> Result<Model, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook: Workbook = bitcode::decode(&raw).map_err(workbook_error)?;
-    let model = CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_bytes(bytes, language_id)?))
 }
 
 fn create_user_model(
@@ -98,8 +132,7 @@ fn create_user_model_from_xlsx(
     tz: String,
     language_id: String,
 ) -> Result<UserModel, Error> {
-    let model = import::load_from_xlsx(&file_path, &locale, &tz, language(&language_id)?)
-        .map_err(workbook_error)?;
+    let model = read_xlsx(file_path, locale, tz, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
@@ -110,11 +143,7 @@ fn create_user_model_from_xlsx_bytes(
     tz: String,
     language_id: String,
 ) -> Result<UserModel, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook =
-        import::load_from_xlsx_bytes(&raw, &name, &locale, &tz).map_err(workbook_error)?;
-    let model =
-        CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
+    let model = read_xlsx_bytes(bytes, name, locale, tz, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
@@ -122,15 +151,12 @@ fn create_user_model_from_icalc(
     file_name: String,
     language_id: String,
 ) -> Result<UserModel, Error> {
-    let model =
-        import::load_from_icalc(&file_name, language(&language_id)?).map_err(workbook_error)?;
+    let model = read_icalc(file_name, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
 fn create_user_model_from_bytes(bytes: RString, language_id: String) -> Result<UserModel, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook: Workbook = bitcode::decode(&raw).map_err(workbook_error)?;
-    let model = CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
+    let model = read_bytes(bytes, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
