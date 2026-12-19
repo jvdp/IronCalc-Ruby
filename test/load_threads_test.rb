@@ -1,5 +1,6 @@
 require "minitest/autorun"
 require "ironcalc"
+require "open3"
 require "timeout"
 require "tmpdir"
 
@@ -96,5 +97,35 @@ class LoadThreadsTest < Minitest::Test
     self.class.xlsx
     assert_raises(Timeout::Error) { Timeout.timeout(0.02) { load_xlsx } }
     assert_equal 1.0, load_xlsx.get_cell_value_by_index(0, 1, 1)
+  end
+
+  # A child forked during the process's first load can load too. Each trial
+  # starts from a process that has loaded nothing.
+  def test_a_fork_during_the_first_load
+    skip "no fork" unless Process.respond_to?(:fork)
+    script = <<~'RUBY'
+      require "ironcalc"
+      bytes = $stdin.binmode.read
+      now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+      60.times do |i|
+        trial = fork do
+          loader = Thread.new { IronCalc.load_from_bytes(bytes, "en") }
+          start = now.call
+          Thread.pass while now.call - start < i * 0.00002
+          child = fork { IronCalc.load_from_bytes(bytes, "en") && exit!(0) }
+          Thread.new { sleep(10) && Process.kill(:KILL, child) }
+          Process.wait(child)
+          loaded = $?.success?
+          loader.join
+          exit!(loaded ? 0 : 1)
+        end
+        Process.wait(trial)
+        abort "the child hung in trial #{i}" unless $?.success?
+      end
+    RUBY
+    bytes = IronCalc.create("small", *SETTINGS).to_bytes
+    command = [RbConfig.ruby, *$LOAD_PATH.map { "-I#{_1}" }, "-e", script]
+    out, status = Open3.capture2e(*command, stdin_data: bytes, binmode: true)
+    assert status.success?, out
   end
 end

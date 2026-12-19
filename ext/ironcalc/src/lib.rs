@@ -1,6 +1,7 @@
 use magnus::value::Lazy;
 use magnus::{function, method, prelude::*, Error, RHash, RString, Ruby};
 
+use xlsx::base::expressions::parser::{static_analysis::add_implicit_intersection, Node};
 use xlsx::base::expressions::types::ParsedReference;
 use xlsx::base::expressions::utils;
 use xlsx::base::language::get_language;
@@ -219,6 +220,15 @@ fn all_timezones() -> Vec<String> {
     get_all_timezones()
 }
 
+/// Fills the tables the engine fills on first use. A process forked while
+/// another thread fills one waits for it forever, and that thread can be a load.
+fn fill_engine_tables() {
+    let _ = get_supported_locales();
+    let _ = get_language("en");
+    let mut name = Node::DefinedNameKind(Default::default());
+    add_implicit_intersection(&mut name, true);
+}
+
 /// Registers native methods. The Ruby name is the Rust method name; the number
 /// after the slash is the magnus arity.
 macro_rules! define_methods {
@@ -236,6 +246,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
 
     // Ensure the IronCalc::Error exception class exists.
     Lazy::force(&IRONCALC_ERROR, ruby);
+
+    fill_engine_tables();
 
     // Top-level constructors.
     module.define_module_function("create", function!(create, 4))?;
