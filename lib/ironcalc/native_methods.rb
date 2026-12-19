@@ -1094,9 +1094,11 @@ module IronCalc
   #
   # Formula results the changes alter are written back as well, except where
   # the engine's can't be trusted: cells whose cached result it disagreed with
-  # when the file was loaded, SUMPRODUCT formulas it may not evaluate as Excel
-  # does, cells with a volatile function such as +TODAY+,
-  # and every cell that depends on one of those. {#check} says which it leaves
+  # when the file was loaded, formulas with something it doesn't support or
+  # with a SUMPRODUCT, LOOKUP or SUBTOTAL it may not evaluate as Excel does,
+  # cells with a volatile function such as +TODAY+, and every cell that depends
+  # on one of those. In a workbook with 1904 dates or precision as displayed it
+  # writes none. {#check} says which it leaves
   # as they are. Either way the workbook is marked +fullCalcOnLoad+.
   #
   #   patch = IronCalc::XlsxPatch.new(bytes, "en", "UTC", "en")
@@ -1209,8 +1211,8 @@ module IronCalc
     #   +"Sheet1!C2 holds a formula"+: a formula cell, a locked cell on a
     #   protected sheet (a new cell takes the row or column style, so it can be
     #   locked too), a covered cell of a merged range, a cell inside an array
-    #   formula's range other than its anchor, a cell with +cm+/+vm+ metadata,
-    #   or text over 32,767 characters.
+    #   formula's range other than its anchor, a table's column header, a cell
+    #   with +cm+/+vm+ metadata, or text over 32,767 characters.
     #
     #   Also lists, starting +"formula results not written: "+, which results
     #   may be out of date in the file because they are not written back, one
@@ -1225,8 +1227,9 @@ module IronCalc
     #   sheet and +spans+ of the written rows are left out. Unchanged when
     #   nothing changed.
     #
-    #   Writing a cell's current value back is no change, except 0 and +false+,
-    #   which the engine also reads from some cells without one. Replacing a
+    #   Writing a cell's current value back is no change, except over a formula,
+    #   and except 0 and +false+, which the engine also reads from some cells
+    #   without one. Replacing a
     #   shared-string cell leaves the +<sst count>+ hint one too high.
     #   @return [String] binary xlsx bytes
     #   @raise [IronCalc::XlsxPatch::Refused] with every reason {#check} lists

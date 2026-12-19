@@ -8,12 +8,16 @@ use super::trust::Trust;
 /// The engine's relative tolerance when it compares its results with Excel's.
 const EPSILON: f64 = 5e-8;
 
+/// The most text a cell can hold, in UTF-16 code units.
+const MAX_TEXT: usize = 32_767;
+
 /// Why a result isn't written. A cell is listed under the first that covers it.
-const REASONS: [&str; 4] = [
+const REASONS: [&str; 5] = [
+    "something IronCalc doesn't support: a function, a name, a LAMBDA or a formula in a merged cell",
     "a result IronCalc and the file disagree on",
-    "a SUMPRODUCT that IronCalc can calculate differently from Excel",
+    "a SUMPRODUCT, LOOKUP or SUBTOTAL that IronCalc can calculate differently from Excel",
     "a volatile function (TODAY, NOW, RAND, ...)",
-    "an array formula whose range changes, or an error xlsx can't hold",
+    "an array formula whose range changes, or a result Excel can't give",
 ];
 
 /// Sheet, row and column.
@@ -58,6 +62,10 @@ pub(crate) fn value(workbook: &Workbook, (sheet, row, column): At) -> Value {
     }
 }
 
+pub(crate) fn is_too_long(value: &Value) -> bool {
+    matches!(value, Value::Text(text) if text.encode_utf16().count() > MAX_TEXT)
+}
+
 /// Whether a result in the file agrees with the engine's.
 pub(crate) fn same(file: &Value, engine: &Value) -> bool {
     match (file, engine) {
@@ -95,8 +103,8 @@ fn array_size(workbook: &Workbook, (sheet, row, column): At) -> Option<(i32, i32
     }
 }
 
-/// The results that differ from the file's and can be written, and a warning
-/// for each reason that others may be out of date in the file.
+/// The results the changes changed and that can be written, and a warning for
+/// each reason that others may be out of date in the file.
 pub(crate) fn changed(
     file: &Workbook,
     now: &Workbook,
@@ -104,23 +112,30 @@ pub(crate) fn changed(
     name: impl Fn(At) -> String,
 ) -> (Vec<(At, Value)>, Vec<String>) {
     let (mut differing, mut unwritable) = (Vec::new(), Vec::new());
-    for (at, anchor) in result_cells(file) {
+    for ((at, anchor), before) in result_cells(file).zip(&trust.results) {
         let result = value(now, at);
         let resized = array_size(file, anchor) != array_size(now, anchor);
-        let differs = !same(&value(file, at), &result);
-        use Error::{CALC, CIRC, ERROR, NIMPL, SPILL};
-        let is_unstorable = matches!(result, Value::Error(NIMPL | SPILL | CALC | CIRC | ERROR));
-        if resized || differs && is_unstorable {
+        // Both are the engine's, so any difference comes from the changes.
+        let differs = result != *before;
+        // A new #NAME? is the engine's own: a change can't cause it in Excel.
+        use Error::{CALC, CIRC, ERROR, NAME, NIMPL, SPILL};
+        let is_unstorable = matches!(
+            result,
+            Value::Error(NAME | NIMPL | SPILL | CALC | CIRC | ERROR)
+        );
+        if resized || differs && (is_unstorable || is_too_long(&result)) {
             unwritable.push(anchor);
         }
-        // The engine can miss that the result of a suspect cell changes.
-        if differs || trust.suspect.contains(at) {
+        // The engine can miss that the result of such a cell changes.
+        let is_doubtful = trust.suspect.contains(at) || trust.unsupported.contains(at);
+        if differs || is_doubtful || !same(&value(file, at), &result) {
             differing.push((at, result));
         }
     }
     let unwritable = trust.dependents(unwritable);
 
     let reasons = [
+        &trust.unsupported,
         &trust.disagrees,
         &trust.suspect,
         &trust.volatile,

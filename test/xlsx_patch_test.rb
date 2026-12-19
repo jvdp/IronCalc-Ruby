@@ -12,6 +12,8 @@ class XlsxPatchTest < Minitest::Test
   NOT_WRITTEN = "formula results not written: ".freeze
   DISAGREES = " is or depends on a result IronCalc and the file disagree on".freeze
   VOLATILE = " is or depends on a volatile function (TODAY, NOW, RAND, ...)".freeze
+  UNSUPPORTED = " is or depends on something IronCalc doesn't support: a function, a name, a LAMBDA or a formula in a merged cell".freeze
+  SUSPECT = " is or depends on a SUMPRODUCT, LOOKUP or SUBTOTAL that IronCalc can calculate differently from Excel".freeze
 
   def workbook(descriptors: false, comment: "", **parts)
     XlsxBuilder.zip(XlsxBuilder.parts(**parts), descriptors: descriptors, comment: comment)
@@ -51,6 +53,19 @@ class XlsxPatchTest < Minitest::Test
   # The input rows with `extra` cells after D2.
   def rows_with(extra)
     XlsxBuilder.input_rows_xml.sub('<c r="D2" s="2"><v>46023</v></c>', '<c r="D2" s="2"><v>46023</v></c>' + extra)
+  end
+
+  # Total!A1:B2 as a table, with its sum beside it.
+  def with_table
+    parts = total_with('<c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row>' \
+      '<row r="2"><c r="B2"><v>1</v></c><c r="D2"><f>SUM(T[Qty])</f><v>1</v></c>', after: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>')
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].sub("</Types>",
+      '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>')
+    parts["xl/worksheets/_rels/sheet2.xml.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
+      "<Relationship Id=\"rId1\" Type=\"#{XlsxBuilder::REL}/table\" Target=\"../tables/table1.xml\"/></Relationships>"
+    parts["xl/tables/table1.xml"] = '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:B2">' \
+      '<autoFilter ref="A1:B2"/><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Qty"/></tableColumns></table>'
+    parts
   end
 
   # --- Reading ---------------------------------------------------------------
@@ -216,6 +231,18 @@ class XlsxPatchTest < Minitest::Test
     assert_equal ["Total!A1 holds a formula"], refusals { _1.update_cell_with_number(TOTAL, 1, 1, 1) }
     assert_equal ["Total!B1 holds a formula"],
       refusals { _1.range_clear_contents({sheet: TOTAL, row: 1, column: 2, width: 1, height: 1}) }
+    assert_equal ["Total!A1 holds a formula"], refusals { _1.update_cell_with_number(TOTAL, 1, 1, 10) }, "its own result"
+  end
+
+  def test_refuses_a_table_header
+    parts = with_table
+    assert_equal ["Total!B1 is a table's column header"],
+      refusals(XlsxBuilder.zip(parts)) { _1.update_cell_with_text(TOTAL, 1, 2, "Number") }
+    patch = patch_of(XlsxBuilder.zip(parts))
+    patch.update_cell_with_number(TOTAL, 2, 2, 5)
+    patch.update_cell_with_text(TOTAL, 1, 3, "beside it")
+    assert_empty patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET2), "D2"), "<v>5</v>"
   end
 
   def test_refuses_locked_cells_on_a_protected_sheet
@@ -278,6 +305,57 @@ class XlsxPatchTest < Minitest::Test
       "Input!C2 is locked on a protected sheet"], reasons
   end
 
+  # --- XML that is valid but unusual -------------------------------------------
+
+  def assert_saves(parts)
+    patch = patch_of(XlsxBuilder.zip(parts))
+    patch.update_cell_with_number(TOTAL, 2, 1, 7)
+    assert_empty patch.check
+    out = patch.to_xlsx_bytes
+    assert_equal 7.0, reload(out).get_cell_value_by_index(TOTAL, 2, 1)
+    out
+  end
+
+  def test_parts_with_a_byte_order_mark
+    parts = XlsxBuilder.parts
+    ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", SHEET2].each { parts[_1] = "\uFEFF#{parts[_1]}" }
+    assert_saves(parts)
+  end
+
+  def test_a_dimension_with_an_end_tag
+    parts = XlsxBuilder.parts
+    parts[SHEET2] = parts[SHEET2].sub('<dimension ref="A1:D3"/>', '<dimension ref="A1:D3"></dimension>')
+    refute_includes part(assert_saves(parts), SHEET2), "dimension"
+  end
+
+  def test_a_double_quote_in_a_single_quoted_attribute
+    parts = XlsxBuilder.parts(calc_pr: %q(<calcPr calcId="1" x='a"b'/>))
+    parts[SHEET2] = parts[SHEET2].sub('<row r="2">', %q(<row r="2" x='a"b'>))
+    out = assert_saves(parts)
+    assert_includes part(out, SHEET2), '<row r="2" x="a&quot;b">'
+    assert_includes part(out, "xl/workbook.xml"), '<calcPr calcId="1" x="a&quot;b" fullCalcOnLoad="1"/>'
+  end
+
+  def test_refuses_a_part_in_another_encoding
+    parts = XlsxBuilder.parts
+    parts[SHEET2] = parts[SHEET2].sub("UTF-8", "ISO-8859-1")
+    assert_includes refusals(XlsxBuilder.zip(parts)) { _1.update_cell_with_text(TOTAL, 2, 5, "é") },
+      "Total can't be patched: it is encoded as ISO-8859-1"
+  end
+
+  # The zip declares an inflated size of 2^62, which must not be allocated.
+  def test_a_declared_size_is_not_believed
+    bytes = workbook
+    name = "xl/_rels/workbook.xml.rels".b
+    entry = bytes.rindex(name) - 46
+    bytes[entry + 24, 4] = [0xffffffff].pack("V")
+    bytes[entry + 30, 2] = [12].pack("v")
+    bytes.insert(entry + 46 + name.size, [1, 8, 2**62].pack("vvQ<"))
+    eocd = bytes.rindex("PK\x05\x06".b)
+    bytes[eocd + 12, 4] = [bytes[eocd + 12, 4].unpack1("V") + 12].pack("V")
+    assert_instance_of IronCalc::XlsxPatch, patch_of(bytes)
+  end
+
   # --- Write-back --------------------------------------------------------------
 
   def test_writes_the_new_results_back
@@ -292,6 +370,109 @@ class XlsxPatchTest < Minitest::Test
     assert_equal '<c r="A1"><f>SUM(Input!B2:B10)</f><v>262.75</v></c>', cell(sheet2, "A1")
     assert_equal '<c r="D1"><f>COUNTA(Input!A2:A10)</f><v>3</v></c>', cell(sheet2, "D1")
     assert_equal XlsxBuilder.entries(before)["xl/calcChain.xml"], XlsxBuilder.entries(out)["xl/calcChain.xml"]
+  end
+
+  # Total!<sheetData> with these cells in row 1.
+  def total_with(*cells, after: "", **options)
+    parts = XlsxBuilder.parts(**options)
+    parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData><row r=\"1\">#{cells.join}</row></sheetData>#{after}")
+    parts
+  end
+
+  def test_writes_a_small_change_of_a_large_result
+    {1_000_000 => 0.01, 46_375 => 0.001, 1e12 => 0.01}.each do |large, small|
+      patch = patch_of(XlsxBuilder.zip(total_with("<c r=\"A1\"><v>#{large}</v></c>", '<c r="B1"><v>0</v></c>', "<c r=\"C1\"><f>A1+B1</f><v>#{large}</v></c>")))
+      patch.update_cell_with_number(TOTAL, 1, 2, small)
+      assert_empty patch.check
+      assert_equal large + small, reload(patch.to_xlsx_bytes).get_cell_value_by_index(TOTAL, 1, 3)
+    end
+  end
+
+  def test_writes_a_text_result_that_gains_a_space
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2" t="str"><f>A2&amp;""</f><v>high</v></c>')))
+    patch.update_cell_with_text(INPUT, 2, 1, " high")
+    patch.to_xlsx_bytes.then { assert_includes cell(part(_1, SHEET1), "F2"), "<v> high</v>" }
+  end
+
+  # The engine's 0.1+0.2 differs from the file's 0.3 in the last digit.
+  def test_leaves_an_agreeing_result_the_changes_do_not_touch
+    f2 = '<c r="F2"><f>0.1+0.2</f><v>0.3</v></c>'
+    patch = patch_of(workbook(input_rows: rows_with(f2)))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_empty patch.check
+    assert_equal f2, cell(part(patch.to_xlsx_bytes, SHEET1), "F2")
+  end
+
+  # An IF or IFERROR hides at load that the engine can't calculate these.
+  def test_leaves_formulas_the_engine_cannot_resolve
+    ['IF(A1=0,"",AGGREGATE(9,6,A1:A2))', "IFERROR(AGGREGATE(9,6,A1:A2),\"\")", 'IF(A1=0,"",A1*rate)', 'IFERROR(A1*nothing/A1,"")',
+      'IF(A1=0,"",SUM(Gone!A1:A2))'].each do |formula|
+      b1 = %(<c r="B1" t="str"><f>#{formula}</f><v></v></c>)
+      parts = total_with('<c r="A1"><v>0</v></c>', b1, '<c r="C1"><f>LEN(B1)</f><v>0</v></c>', '<c r="D1"><f>A1+1</f><v>1</v></c>')
+      parts["xl/workbook.xml"] = parts["xl/workbook.xml"].sub("<definedNames>", '<definedNames><definedName name="rate">0.21</definedName>')
+      patch = patch_of(XlsxBuilder.zip(parts))
+      patch.update_cell_with_number(TOTAL, 1, 1, 5)
+      assert_equal ["#{NOT_WRITTEN}Total!B1 (2 cells in all)#{UNSUPPORTED}"], patch.check, formula
+      out = part(patch.to_xlsx_bytes, SHEET2)
+      assert_equal b1, cell(out, "B1")
+      assert_includes cell(out, "D1"), "<v>6</v>"
+    end
+  end
+
+  def test_writes_a_let_and_leaves_a_lambda
+    let = "_xlfn.LET(_xlpm.x,B3,_xlpm.y,_xlpm.x*2,_xlpm.x+_xlpm.y)"
+    patch = patch_of(workbook(input_rows: rows_with(%(<c r="F2"><f>#{let}</f><v>0</v></c><c r="G2"><f>_xlfn.LAMBDA(_xlpm.n,_xlpm.n+1)(B3)</f><v>1</v></c>))))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Input!G2#{UNSUPPORTED}"], patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "F2"), "<v>750</v>"
+  end
+
+  def test_leaves_a_lookup_in_a_computed_array
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>LOOKUP(2,1/(B2:B4&gt;5),B2:B4)</f><v>10</v></c><c r="G2"><f>LOOKUP(99,G1:G1)</f><v>5</v></c>')))
+    patch.update_cell_with_number(INPUT, 4, 2, 50)
+    patch.update_cell_with_number(INPUT, 1, 7, 50)
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{SUSPECT}"], patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "G2"), "<v>50</v>"
+  end
+
+  def test_leaves_a_subtotal_over_hidden_rows
+    rows = rows_with('<c r="F2"><f>SUBTOTAL(9,B2:B4)</f><v>10</v></c><c r="G2"><f>SUBTOTAL(9,B5:B7)</f><v>0</v></c>').sub('<row r="3"', '<row r="3" hidden="1"')
+    patch = patch_of(workbook(input_rows: rows))
+    patch.update_cell_with_number(INPUT, 3, 2, 50)
+    patch.update_cell_with_number(INPUT, 5, 2, 5)
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{SUSPECT}"], patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "G2"), "<v>5</v>"
+  end
+
+  def test_leaves_results_that_depend_on_a_formula_in_a_covered_cell
+    cells = ['<c r="A1"><v>1</v></c>', '<c r="B1"/>', '<c r="C1"><f>A1*0</f><v>0</v></c>', '<c r="D1"><f>C1+1</f><v>1</v></c>', '<c r="E1"><f>A1+1</f><v>2</v></c>']
+    patch = patch_of(XlsxBuilder.zip(total_with(*cells, after: '<mergeCells count="1"><mergeCell ref="B1:C1"/></mergeCells>')))
+    patch.update_cell_with_number(TOTAL, 1, 1, 50)
+    assert_equal ["#{NOT_WRITTEN}Total!D1#{UNSUPPORTED}"], patch.check
+    out = part(patch.to_xlsx_bytes, SHEET2)
+    assert_equal cells[2], cell(out, "C1")
+    assert_equal cells[3], cell(out, "D1")
+    assert_includes cell(out, "E1"), "<v>51</v>"
+  end
+
+  def test_leaves_every_result_when_a_setting_changes_the_calculation
+    {"1904 dates" => XlsxBuilder.parts.tap { |p| p["xl/workbook.xml"] = p["xl/workbook.xml"].sub("<workbookPr/>", '<workbookPr date1904="1"/>') },
+     "precision as displayed" => XlsxBuilder.parts(calc_pr: '<calcPr calcId="1" fullPrecision="0"/>')}.each do |setting, parts|
+      patch = patch_of(XlsxBuilder.zip(parts))
+      patch.update_cell_with_number(INPUT, 3, 2, 250)
+      assert_equal ["#{NOT_WRITTEN}the workbook uses #{setting}"], patch.check
+      out = patch.to_xlsx_bytes
+      assert_includes cell(part(out, SHEET1), "B3"), "<v>250</v>"
+      assert_equal parts[SHEET2], part(out, SHEET2)
+    end
+  end
+
+  def test_leaves_a_text_result_too_long_for_a_cell
+    b1 = '<c r="B1" t="str"><f>REPT("x",A1)&amp;REPT("y",A1)</f><v>xy</v></c>'
+    patch = patch_of(XlsxBuilder.zip(total_with('<c r="A1"><v>1</v></c>', b1)))
+    patch.update_cell_with_number(TOTAL, 1, 1, 20_000)
+    assert_equal 1, patch.check.size
+    assert_equal b1, cell(part(patch.to_xlsx_bytes, SHEET2), "B1")
   end
 
   # The output's pre-check passes: every cached result is the engine's.
@@ -413,7 +594,7 @@ class XlsxPatchTest < Minitest::Test
   def test_leaves_an_implicit_intersection_inside_sumproduct
     patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUMPRODUCT(ROUND(Input!B2:B10,0))</f><v>10</v></c>')))
     patch.update_cell_with_number(INPUT, 3, 2, 250)
-    assert_equal ["#{NOT_WRITTEN}Input!F2 is or depends on a SUMPRODUCT that IronCalc can calculate differently from Excel"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{SUSPECT}"], patch.check
     patch.to_xlsx_bytes
   end
 
@@ -464,7 +645,7 @@ class XlsxPatchTest < Minitest::Test
       .sub(%r{(<row r="3".*?)</row>}, '\1<c r="F3"><v>2</v></c></row>')
     patch = patch_of(workbook(input_rows: rows))
     patch.update_cell_with_number(INPUT, 2, 2, 11)
-    assert_equal ["#{NOT_WRITTEN}Input!G2 is or depends on an array formula whose range changes, or an error xlsx can't hold"], patch.check
+    assert_equal ["#{NOT_WRITTEN}Input!G2 is or depends on an array formula whose range changes, or a result Excel can't give"], patch.check
     out = part(patch.to_xlsx_bytes, SHEET1)
     assert_includes cell(out, "G2"), "<v>13</v>"
     assert_includes cell(out, "C2"), "<v>2.31</v>"

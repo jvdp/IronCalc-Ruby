@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 
@@ -22,14 +23,47 @@ pub(crate) fn check(package: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The inflated content of an entry.
+/// The inflated XML of an entry, without its byte order mark.
 pub(crate) fn read(package: &[u8], name: &str) -> Result<Vec<u8>, String> {
     let mut archive = ZipArchive::new(Cursor::new(package)).map_err(|e| e.to_string())?;
     let mut file = archive.by_name(name).map_err(|e| format!("{name}: {e}"))?;
-    let mut content = Vec::with_capacity(file.size() as usize);
+    // The size the entry declares can be anything.
+    let mut content = Vec::new();
     file.read_to_end(&mut content)
         .map_err(|e| format!("{name}: {e}"))?;
+    if content.starts_with(b"\xEF\xBB\xBF") {
+        content.drain(..3);
+    }
     Ok(content)
+}
+
+/// Why a rewritten part can't be saved: XML that doesn't parse, or an encoding
+/// other than the UTF-8 it is written in.
+pub(crate) fn check_xml(xml: &[u8]) -> Result<(), String> {
+    let invalid = |e: String| format!("it would not be valid XML: {e}");
+    let mut reader = Reader::from_reader(xml);
+    let mut depth = 0;
+    loop {
+        let event = reader.read_event().map_err(|e| invalid(e.to_string()))?;
+        match &event {
+            Event::Decl(declaration) => match declaration.encoding() {
+                Some(Ok(encoding)) if !encoding.eq_ignore_ascii_case("utf-8") => {
+                    return Err(format!("it is encoded as {encoding}"));
+                }
+                _ => {}
+            },
+            Event::Start(e) | Event::Empty(e) => {
+                for attribute in e.attributes() {
+                    attribute.map_err(|e| invalid(e.to_string()))?;
+                }
+                depth += i32::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) => depth -= 1,
+            Event::Eof if depth == 0 => return Ok(()),
+            Event::Eof => return Err(invalid("an element isn't closed".to_string())),
+            _ => {}
+        }
+    }
 }
 
 /// The package with the entries in `replaced` compressed afresh and the
@@ -106,6 +140,20 @@ pub(crate) fn worksheets(package: &[u8]) -> Result<Vec<(String, String)>, String
     Ok(sheets.iter().filter_map(part).collect())
 }
 
+/// A setting that makes Excel calculate differently from IronCalc, which
+/// ignores it.
+pub(crate) fn unsupported_setting(package: &[u8]) -> Result<Option<&'static str>, String> {
+    let workbook = read(package, "xl/workbook.xml")?;
+    let settings = elements(&workbook, &["workbookPr", "calcPr"])?;
+    let full_precision = |e: &BytesStart| attribute(e, "fullPrecision");
+    if settings.iter().any(|e| is_true(e, "date1904")) {
+        return Ok(Some("1904 dates"));
+    }
+    let rounds = |value: String| value == "0" || value == "false";
+    let rounded = settings.iter().filter_map(full_precision).any(rounds);
+    Ok(rounded.then_some("precision as displayed"))
+}
+
 /// The elements of a workbook that a `<calcPr>` can follow directly.
 const BEFORE_CALC_PR: [&str; 4] = [
     "sheets",
@@ -160,11 +208,16 @@ pub(crate) fn full_calc_on_load(workbook: &[u8]) -> Result<Option<Vec<u8>>, Stri
     ))
 }
 
-/// The tag without some of its attributes; the others stay as they are.
+/// The tag without some of its attributes; the others keep their values.
 pub(crate) fn without(element: &BytesStart, dropped: &[&str]) -> BytesStart<'static> {
     let mut tag = BytesStart::new(element.name().0.to_string());
-    let kept = element.attributes().flatten();
-    tag.extend_attributes(kept.filter(|a| !dropped.contains(&a.key.0)));
+    for mut attribute in element.attributes().flatten() {
+        if !dropped.contains(&attribute.key.0) {
+            // A value in single quotes can hold double ones.
+            attribute.value = Cow::Owned(attribute.value.replace('"', "&quot;"));
+            tag.push_attribute(attribute);
+        }
+    }
     tag
 }
 

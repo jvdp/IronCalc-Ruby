@@ -5,7 +5,7 @@ use magnus::value::{Lazy, ReprValue};
 use magnus::{prelude::*, Error, ExceptionClass, RArray, RString, Ruby, Value};
 
 use xlsx::base::expressions::types::Area;
-use xlsx::base::expressions::utils::quote_name;
+use xlsx::base::expressions::utils::{parse_reference_a1, quote_name};
 use xlsx::base::types::{Cell, Workbook};
 use xlsx::base::Model as CoreModel;
 use xlsx::import;
@@ -50,9 +50,6 @@ fn refused(reasons: Vec<String>) -> Error {
     Error::from(exception)
 }
 
-/// The most text a cell can hold, in UTF-16 code units.
-const MAX_TEXT: usize = 32_767;
-
 fn is_spill(cell: &Cell) -> bool {
     matches!(cell, Cell::SpillCell { .. })
 }
@@ -67,6 +64,7 @@ pub struct XlsxPatch {
     /// into a model already overwrites some.
     file: Workbook,
     trust: Trust,
+    unsupported_setting: Option<&'static str>,
     touched: RefCell<BTreeSet<At>>,
     evaluated: StdCell<bool>,
 }
@@ -96,11 +94,23 @@ impl XlsxPatch {
                 "the worksheets in the package don't match the ones the engine loaded",
             ));
         }
+        let mut lost = Vec::new();
+        for (sheet, (worksheet, (_, part))) in file.worksheets.iter().zip(&worksheets).enumerate() {
+            let merged = &worksheet.merged_cells;
+            if !merged.is_empty() {
+                let found = package::read(&bytes, part)
+                    .and_then(|part| sheet::covered_formulas(&part, merged))
+                    .map_err(workbook_error)?;
+                lost.extend(found.into_iter().map(|(row, column)| (sheet, row, column)));
+            }
+        }
+        let unsupported_setting = package::unsupported_setting(&bytes).map_err(workbook_error)?;
         let mut model = CoreModel::from_workbook(file.clone(), language(&language_id)?)
             .map_err(workbook_error)?;
         model.evaluate();
         Ok(XlsxPatch {
-            trust: Trust::new(&file, &model),
+            trust: Trust::new(&file, &model, lost),
+            unsupported_setting,
             model: Model::new(model),
             bytes,
             parts: worksheets.into_iter().map(|(_, part)| part).collect(),
@@ -279,10 +289,16 @@ impl XlsxPatch {
             .iter()
             .any(|m| m.contains(row, column) && (m.row, m.column) != (row, column));
         let style = worksheet.get_style(row, column) as usize;
-        let length = match now {
-            CellValue::Text(text) => text.encode_utf16().count(),
-            _ => 0,
-        };
+        let is_header = self.file.tables.values().any(|table| {
+            let corners = table.reference.split(':').map(parse_reference_a1);
+            let corners: Option<Vec<_>> = corners.collect();
+            corners.is_some_and(|c| {
+                let (first, last) = (&c[0], &c[c.len() - 1]);
+                table.sheet_name == worksheet.name
+                    && (first.column..=last.column).contains(&column)
+                    && (first.row..first.row + table.header_row_count as i32).contains(&row)
+            })
+        });
         let reasons = [
             (
                 worksheet
@@ -295,8 +311,9 @@ impl XlsxPatch {
                 "is locked on a protected sheet",
             ),
             (is_covered, "is inside a merged range"),
+            (is_header, "is a table's column header"),
             (
-                length > MAX_TEXT,
+                results::is_too_long(now),
                 "would hold text longer than 32,767 characters",
             ),
         ];
@@ -331,7 +348,11 @@ impl XlsxPatch {
             // The engine also reads 0 from a typed cell without a value, and
             // false from `true`.
             let ambiguous = [CellValue::Number(0.0), CellValue::Bool(false)].contains(&value);
-            if ambiguous || value != results::value(&self.file, at) {
+            // Over a formula even the same value is a change.
+            let replaces = self.file.worksheets[sheet]
+                .cell(row, column)
+                .is_some_and(|cell| cell.get_formula().is_some());
+            if ambiguous || replaces || value != results::value(&self.file, at) {
                 let style = Some(self.file.worksheets[sheet].get_style(row, column));
                 let write = Write { value, style };
                 writes
@@ -351,8 +372,13 @@ impl XlsxPatch {
             })
             .collect();
 
-        let (results, warnings) =
-            results::changed(&self.file, now, &self.trust, |at| self.name(at));
+        let (results, warnings) = match self.unsupported_setting {
+            Some(setting) => {
+                let warning = format!("formula results not written: the workbook uses {setting}");
+                (Vec::new(), vec![warning])
+            }
+            None => results::changed(&self.file, now, &self.trust, |at| self.name(at)),
+        };
         plan.warnings = warnings;
         for ((sheet, row, column), value) in results {
             let sheet = writes.entry(sheet).or_default();
@@ -363,7 +389,8 @@ impl XlsxPatch {
         let mut locked: HashMap<usize, Vec<bool>> = HashMap::new();
         for (sheet, writes) in writes {
             let part = &self.parts[sheet];
-            match sheet::patch(&package::read(&self.bytes, part)?, writes) {
+            let patched = sheet::patch(&package::read(&self.bytes, part)?, writes);
+            match patched.and_then(|p| package::check_xml(&p.0).map(|()| p)) {
                 Ok((patched, protected)) => {
                     if protected {
                         let styles = package::read(&self.bytes, "xl/styles.xml")?;
@@ -385,6 +412,10 @@ impl XlsxPatch {
         }
         let workbook = package::read(&self.bytes, "xl/workbook.xml")?;
         if let Some(workbook) = package::full_calc_on_load(&workbook)? {
+            if let Err(problem) = package::check_xml(&workbook) {
+                let refusal = format!("the workbook part can't be patched: {problem}");
+                plan.refusals.push(refusal);
+            }
             plan.parts.insert("xl/workbook.xml".to_string(), workbook);
         }
         Ok(plan)

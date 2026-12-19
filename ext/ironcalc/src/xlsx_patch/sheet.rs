@@ -4,6 +4,7 @@ use std::ops::Range;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
+use xlsx::base::types::MergedCell;
 
 use super::package::{attribute, is_true, without};
 use super::results::Value;
@@ -94,6 +95,33 @@ fn new_cells(writes: &mut BTreeMap<Position, Write>, end: Position, mut row: i32
     out
 }
 
+fn position(cell: &BytesStart) -> Position {
+    let reference = attribute(cell, "r").and_then(|r| parse_reference_a1(&r));
+    reference.map_or((0, 0), |r| (r.row, r.column))
+}
+
+/// The formula cells inside merged ranges, which the engine loads as blank.
+pub(crate) fn covered_formulas(
+    part: &[u8],
+    merged: &[MergedCell],
+) -> Result<Vec<Position>, String> {
+    let mut reader = Reader::from_reader(part);
+    let (mut found, mut at) = (Vec::new(), (0, 0));
+    loop {
+        match reader.read_event().map_err(|e| e.to_string())? {
+            Event::Eof => return Ok(found),
+            Event::Start(e) if e.name().0 == "c" => at = position(&e),
+            Event::Start(e) | Event::Empty(e) if e.name().0 == "f" => {
+                let covers = |m: &MergedCell| m.contains(at.0, at.1) && (m.row, m.column) != at;
+                if merged.iter().any(covers) {
+                    found.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// A written cell while its children are read.
 struct OpenCell {
     tag: BytesStart<'static>,
@@ -161,8 +189,7 @@ pub(crate) fn patch(
                     }
                 }
                 "c" => {
-                    let reference = attribute(e, "r").and_then(|r| parse_reference_a1(&r));
-                    let position = reference.map_or((0, 0), |r| (r.row, r.column));
+                    let position = position(e);
                     if position.0 != at.0 || position <= at {
                         return Err("its cells are out of order".to_string());
                     }
@@ -192,6 +219,7 @@ pub(crate) fn patch(
                 _ => {}
             },
             Event::End(e) => match e.name().0 {
+                "dimension" => continue,
                 "row" => out.extend(new_cells(&mut writes, (at.0 + 1, 0), at.0).bytes()),
                 "sheetData" => out.extend(new_cells(&mut writes, (i32::MAX, 0), 0).bytes()),
                 _ => {}
