@@ -1,3 +1,5 @@
+use std::io::Cursor;
+
 use magnus::value::Lazy;
 use magnus::{function, method, prelude::*, Error, RHash, RString, Ruby};
 
@@ -7,13 +9,16 @@ use xlsx::base::language::get_language;
 use xlsx::base::{get_all_timezones, get_supported_locales};
 use xlsx::base::types::Workbook;
 use xlsx::base::{Model as CoreModel, UserModel as CoreUserModel};
+use xlsx::export::save_xlsx_to_writer;
 use xlsx::import;
 
 mod error;
+mod gvl;
 mod model;
 mod user_model;
 
 use error::{workbook_error, IRONCALC_ERROR};
+use gvl::call_without_gvl;
 use model::Model;
 use user_model::UserModel;
 
@@ -37,6 +42,50 @@ fn new_empty(
     Ok(model)
 }
 
+// Loading, without Ruby's global lock: it can take seconds ----------------
+
+fn read_xlsx(
+    file_path: String,
+    locale: String,
+    tz: String,
+    language_id: String,
+) -> Result<CoreModel<'static>, Error> {
+    let language = language(&language_id)?;
+    call_without_gvl(move || import::load_from_xlsx(&file_path, &locale, &tz, language))?
+        .map_err(workbook_error)
+}
+
+fn read_xlsx_bytes(
+    bytes: RString,
+    name: String,
+    locale: String,
+    tz: String,
+    language_id: String,
+) -> Result<CoreModel<'static>, Error> {
+    // Copied, as another thread can change the String during the load.
+    let raw = unsafe { bytes.as_slice() }.to_vec();
+    call_without_gvl(move || {
+        let workbook = import::load_from_xlsx_bytes(&raw, &name, &locale, &tz)
+            .map_err(|e| e.to_string())?;
+        CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
+    })?
+    .map_err(workbook_error)
+}
+
+fn read_icalc(file_name: String, language_id: String) -> Result<CoreModel<'static>, Error> {
+    let language = language(&language_id)?;
+    call_without_gvl(move || import::load_from_icalc(&file_name, language))?.map_err(workbook_error)
+}
+
+fn read_bytes(bytes: RString, language_id: String) -> Result<CoreModel<'static>, Error> {
+    let raw = unsafe { bytes.as_slice() }.to_vec();
+    call_without_gvl(move || {
+        let workbook: Workbook = bitcode::decode(&raw).map_err(|e| e.to_string())?;
+        CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
+    })?
+    .map_err(workbook_error)
+}
+
 // Top-level constructors --------------------------------------------------
 
 fn create(name: String, locale: String, tz: String, language_id: String) -> Result<Model, Error> {
@@ -49,9 +98,7 @@ fn load_from_xlsx(
     tz: String,
     language_id: String,
 ) -> Result<Model, Error> {
-    let model = import::load_from_xlsx(&file_path, &locale, &tz, language(&language_id)?)
-        .map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_xlsx(file_path, locale, tz, language_id)?))
 }
 
 fn load_from_xlsx_bytes(
@@ -61,25 +108,15 @@ fn load_from_xlsx_bytes(
     tz: String,
     language_id: String,
 ) -> Result<Model, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook =
-        import::load_from_xlsx_bytes(&raw, &name, &locale, &tz).map_err(workbook_error)?;
-    let model =
-        CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_xlsx_bytes(bytes, name, locale, tz, language_id)?))
 }
 
 fn load_from_icalc(file_name: String, language_id: String) -> Result<Model, Error> {
-    let model =
-        import::load_from_icalc(&file_name, language(&language_id)?).map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_icalc(file_name, language_id)?))
 }
 
 fn load_from_bytes(bytes: RString, language_id: String) -> Result<Model, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook: Workbook = bitcode::decode(&raw).map_err(workbook_error)?;
-    let model = CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
-    Ok(Model::new(model))
+    Ok(Model::new(read_bytes(bytes, language_id)?))
 }
 
 fn create_user_model(
@@ -98,8 +135,7 @@ fn create_user_model_from_xlsx(
     tz: String,
     language_id: String,
 ) -> Result<UserModel, Error> {
-    let model = import::load_from_xlsx(&file_path, &locale, &tz, language(&language_id)?)
-        .map_err(workbook_error)?;
+    let model = read_xlsx(file_path, locale, tz, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
@@ -110,11 +146,7 @@ fn create_user_model_from_xlsx_bytes(
     tz: String,
     language_id: String,
 ) -> Result<UserModel, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook =
-        import::load_from_xlsx_bytes(&raw, &name, &locale, &tz).map_err(workbook_error)?;
-    let model =
-        CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
+    let model = read_xlsx_bytes(bytes, name, locale, tz, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
@@ -122,15 +154,12 @@ fn create_user_model_from_icalc(
     file_name: String,
     language_id: String,
 ) -> Result<UserModel, Error> {
-    let model =
-        import::load_from_icalc(&file_name, language(&language_id)?).map_err(workbook_error)?;
+    let model = read_icalc(file_name, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
 fn create_user_model_from_bytes(bytes: RString, language_id: String) -> Result<UserModel, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
-    let workbook: Workbook = bitcode::decode(&raw).map_err(workbook_error)?;
-    let model = CoreModel::from_workbook(workbook, language(&language_id)?).map_err(workbook_error)?;
+    let model = read_bytes(bytes, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
@@ -193,6 +222,22 @@ fn all_timezones() -> Vec<String> {
     get_all_timezones()
 }
 
+/// Saves and loads a small workbook, so that the tables the engine builds on
+/// first use exist before any load runs without the lock. A process forked
+/// while another thread builds one would wait for it forever. `=@input` is the
+/// kind of formula that needs the range pattern.
+fn warm_up_engine() -> Result<(), String> {
+    let mut model = CoreModel::new_empty("warm-up", "en", "UTC", "en")?;
+    model.new_defined_name("input", None, "Sheet1!$A$1")?;
+    model.set_user_input(0, 1, 2, "=@input".to_string())?;
+    model.evaluate();
+    let xlsx = save_xlsx_to_writer(&model, Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
+    let workbook = import::load_from_xlsx_bytes(xlsx.get_ref(), "warm-up", "en", "UTC")
+        .map_err(|e| e.to_string())?;
+    CoreModel::from_workbook(workbook, "en")?;
+    Ok(())
+}
+
 /// Registers native methods. The Ruby name is the Rust method name; the number
 /// after the slash is the magnus arity.
 macro_rules! define_methods {
@@ -210,6 +255,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
 
     // Ensure the IronCalc::Error exception class exists.
     Lazy::force(&IRONCALC_ERROR, ruby);
+
+    warm_up_engine().map_err(workbook_error)?;
 
     // Top-level constructors.
     module.define_module_function("create", function!(create, 4))?;
