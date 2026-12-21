@@ -172,9 +172,11 @@ spreadsheet application should open. The constructors take
 `(name_or_path, locale, tz, language_id)`, except that the bytes variants take
 the bytes first, and the icalc ones need only the language.
 
-Loading releases Ruby's global lock, so other threads keep running. Beside a
-thread that is busy in Ruby, a load can wait about 100 ms to get the lock back,
-however small the workbook is.
+Loading releases Ruby's global lock, so other threads keep running and several
+workbooks can load in parallel.
+
+Requiring the gem saves and loads a tiny workbook to set up the engine, so that
+a process forked while another thread is loading can load workbooks too.
 
 ### Utilities
 
