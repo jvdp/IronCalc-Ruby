@@ -173,17 +173,18 @@ module IronCalc
   #   files: one for the workbook, one for each sheet, the pictures, and so on.
   #
   #   - +files+: each file in the zip as +{name:, size:, compressed_size:}+.
-  #     +size+ is the most it can unpack to: a load fails on a file that turns
-  #     out larger.
+  #     +size+ is the most it can unpack to: reading stops with an error past it.
   #   - +sheets+: each worksheet as +{name:, file:}+, +file+ being the name of
   #     the file that holds it. Empty if they can't be read.
-  #   - +problems+: what is wrong with the file: duplicate or encrypted files in
-  #     the zip, or why the sheets can't be read, such as a missing file, one
-  #     over 32 MB, or a sheet that shares its file with another.
+  #   - +problems+: duplicate or encrypted files in the zip, or why the sheets
+  #     can't be read: a missing or damaged file, one over 32 MB, or a sheet
+  #     without a file of its own. A load can still fail when this is empty, as
+  #     the sheets themselves aren't read.
   #
   #   @param bytes [String] binary xlsx bytes
   #   @return [Hash] +{files:, sheets:, problems:}+
-  #   @raise [IronCalc::Error] if the bytes aren't a readable zip
+  #   @raise [IronCalc::Error] if the bytes aren't a zip in which every file can
+  #     be found
 
   # @!method parse_reference_a1(reference)
   #   @!scope class

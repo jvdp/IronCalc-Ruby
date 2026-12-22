@@ -222,7 +222,8 @@ fn all_timezones() -> Vec<String> {
 }
 
 fn inspect_xlsx(bytes: Bytes) -> Result<magnus::Value, Error> {
-    let inspection = xlsx_package::inspect(&bytes).map_err(workbook_error)?;
+    let inspection =
+        call_without_gvl(move || xlsx_package::inspect(&bytes))?.map_err(workbook_error)?;
     to_ruby(&inspection)
 }
 

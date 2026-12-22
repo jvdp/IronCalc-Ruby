@@ -89,9 +89,9 @@ class InspectXlsxTest < Minitest::Test
   # The engine picks one by its namespace, which could be the other one.
   def test_a_sheet_with_two_names_or_relationships
     {
-      '<sheet xmlns:z="urn:z" z:id="rId2" name="Input" sheetId="1" r:id="rId1"/>' => "@id",
-      '<sheet name="Input" sheetId="1" r:id="rId1" id="rId2"/>' => "@id",
-      '<sheet xmlns:z="urn:z" z:name="Total" name="Input" sheetId="1" r:id="rId1"/>' => "@name"
+      '<sheet xmlns:z="urn:z" z:id="rId2" name="Input" sheetId="1" r:id="rId1"/>' => "id",
+      '<sheet name="Input" sheetId="1" r:id="rId1" id="rId2"/>' => "id",
+      '<sheet xmlns:z="urn:z" z:name="Total" name="Input" sheetId="1" r:id="rId1"/>' => "name"
     }.each do |sheet, field|
       assert_unreadable "xl/workbook.xml: duplicate field `#{field}`", with_sheet(sheet)
     end
@@ -106,20 +106,51 @@ class InspectXlsxTest < Minitest::Test
   def test_a_sheet_without_a_file_of_its_own
     {
       INPUT.sub("rId1", "rId77") => 'sheet "Input" has no relationship "rId77"',
-      INPUT.sub(' r:id="rId1"', "") => "xl/workbook.xml: missing field `@id`",
-      INPUT.sub("rId1", "rId2") => 'sheet "Total" shares its file with another'
+      INPUT.sub(' r:id="rId1"', "") => "xl/workbook.xml: missing field `id`",
+      INPUT.sub("rId1", "rId2") => 'sheet "Total" has no file of its own: xl/worksheets/sheet2.xml'
     }.each { |sheet, problem| assert_unreadable problem, with_sheet(sheet) }
-    assert_unreadable 'sheet "Total" shares its file with another', with_sheet(INPUT, target: "/xl/worksheets/sheet2.xml")
+    assert_unreadable 'sheet "Total" has no file of its own: xl/worksheets/sheet2.xml', with_sheet(INPUT, target: "/xl/worksheets/sheet2.xml")
+    assert_unreadable 'sheet "Input" has no file of its own: xl/worksheets/gone.xml', with_sheet(INPUT, target: "worksheets/gone.xml")
   end
 
   # Each sheet would get its own copy of the target: gigabytes, from a small zip.
   def test_does_not_repeat_a_long_target_for_every_sheet
     bytes = with_sheet(INPUT * 100_000, target: "a" * 1_000_000)
-    assert_unreadable 'sheet "Input" shares its file with another', bytes
+    problem = IronCalc.inspect_xlsx(bytes)[:problems].first
+    assert_match(/\Asheet "Input" has no file of its own: xl\/a+\z/, problem)
+    assert_equal 300, problem.size
+  end
+
+  # Tags in places where they don't belong, which the engine reads all the same.
+  def test_finds_the_sheets_the_engine_loads_in_odd_workbooks
+    extra = '<sheet name="Third" sheetId="9" r:id="rId9"/>'
+    third = %(<Relationship Id="ID" Type="#{XlsxBuilder::REL}/worksheet" Target="worksheets/sheet3.xml"/>)
+    {
+      "beside the sheets" => ["</workbook>", "<extLst><ext>#{extra}</ext></extLst></workbook>", "rId9", %w[Input Total Third]],
+      "in another tag" => [INPUT, "#{INPUT}<x:a xmlns:x=\"urn:x\"><x:b>#{extra}</x:b></x:a>", "rId9", %w[Input Third Total]],
+      "after another tag" => [INPUT, "#{INPUT}<foo/>text#{extra}", "rId9", %w[Input Third Total]],
+      "a second relationship, nested" => [INPUT, INPUT, "rId1", %w[Input Total]]
+    }.each do |name, (from, to, id, names)|
+      parts = XlsxBuilder.parts
+      parts["xl/worksheets/sheet3.xml"] = parts["xl/worksheets/sheet1.xml"].sub('<c r="A1" t="s"><v>0</v>', '<c r="A1"><v>777</v>')
+      parts["xl/workbook.xml"] = parts["xl/workbook.xml"].sub(from, to)
+      parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].sub("</Relationships>", "<g>#{third.sub("ID", id)}</g></Relationships>")
+      bytes = XlsxBuilder.zip(parts)
+      inspection = IronCalc.inspect_xlsx(bytes)
+      assert_empty inspection[:problems], name
+      assert_equal names, inspection[:sheets].map { _1[:name] }, name
+      model = IronCalc.load_from_xlsx_bytes(bytes, "x", "en", "UTC", "en")
+      assert_equal names, model.get_worksheets_properties.map { _1[:name] }, name
+      third_sheet = inspection[:sheets].index { _1[:file] == "xl/worksheets/sheet3.xml" }
+      assert_equal 777.0, model.get_cell_value_by_index(third_sheet, 1, 1), name
+    end
   end
 
   def test_what_is_not_an_xlsx
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { IronCalc.inspect_xlsx("not a zip") }.message)
+    bytes = XlsxBuilder.zip(XlsxBuilder.parts)
+    bytes[bytes.rindex("xl/media/image1.png".b) - 4, 4] = [7].pack("V")
+    assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { IronCalc.inspect_xlsx(bytes) }.message)
     assert_unreadable "xl/workbook.xml: specified file not found in archive", XlsxBuilder.zip(XlsxBuilder.parts.except("xl/workbook.xml"))
   end
 

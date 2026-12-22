@@ -5,6 +5,7 @@ require "timeout"
 require "tmpdir"
 require "zlib"
 require_relative "fixtures_helper"
+require_relative "xlsx_builder"
 
 # Loading runs without Ruby's global lock.
 class LoadThreadsTest < Minitest::Test
@@ -63,6 +64,13 @@ class LoadThreadsTest < Minitest::Test
       assert_lets_threads_run("load_from_xlsx") { IronCalc.load_from_xlsx(xlsx, *SETTINGS) }
       assert_lets_threads_run("create_user_model_from_xlsx") { IronCalc.create_user_model_from_xlsx(xlsx, *SETTINGS) }
     end
+  end
+
+  def test_other_threads_run_during_an_inspection
+    parts = XlsxBuilder.parts
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].sub("<sheets>", "#{"<a/>" * 5_000_000}<sheets>")
+    bytes = XlsxBuilder.zip(parts)
+    assert_lets_threads_run("inspect_xlsx") { IronCalc.inspect_xlsx(bytes) }
   end
 
   def test_loads_at_the_same_time
