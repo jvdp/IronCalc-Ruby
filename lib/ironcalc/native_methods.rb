@@ -169,20 +169,21 @@ module IronCalc
 
   # @!method inspect_xlsx(bytes)
   #   @!scope class
-  #   What an xlsx file holds, read without loading it:
+  #   What an xlsx file holds, read without loading it. An xlsx is a zip of
+  #   files: one for the workbook, one for each sheet, the pictures, and so on.
   #
-  #   - +entries+: each entry of the zip as +{name:, size:, compressed_size:}+.
-  #     +size+ is what the zip declares, and the most the entry can unpack to:
-  #     a load fails on one that turns out larger.
-  #   - +sheets+: each worksheet as +{name:, part:}+, +part+ being the entry
-  #     that holds it. Empty if the workbook is encrypted.
-  #   - +problems+: whether the zip has duplicate or encrypted entries.
+  #   - +files+: each file in the zip as +{name:, size:, compressed_size:}+.
+  #     +size+ is the most it can unpack to: a load fails on a file that turns
+  #     out larger.
+  #   - +sheets+: each worksheet as +{name:, file:}+, +file+ being the name of
+  #     the file that holds it. Empty if the workbook is encrypted.
+  #   - +problems+: whether the zip has duplicate or encrypted files.
   #
   #   @param bytes [String] binary xlsx bytes
-  #   @return [Hash] +{entries:, sheets:, problems:}+
+  #   @return [Hash] +{files:, sheets:, problems:}+
   #   @raise [IronCalc::Error] if the bytes aren't a readable zip, if
-  #     +xl/workbook.xml+ or its rels are missing or larger than 32 MB, or if a
-  #     sheet has no part or shares it with another
+  #     +xl/workbook.xml+ or its rels are missing, damaged or larger than 32 MB,
+  #     or if a sheet has no file or shares it with another
 
   # @!method parse_reference_a1(reference)
   #   @!scope class

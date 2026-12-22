@@ -7,34 +7,34 @@ class InspectXlsxTest < Minitest::Test
     IronCalc.inspect_xlsx(XlsxBuilder.zip(parts))
   end
 
-  def test_lists_the_entries_and_the_sheets
+  def test_lists_the_files_and_the_sheets
     bytes = XlsxBuilder.zip(XlsxBuilder.parts)
     inspection = IronCalc.inspect_xlsx(bytes)
     entries = XlsxBuilder.entries(bytes)
-    assert_equal entries.keys, inspection[:entries].map { _1[:name] }
-    inspection[:entries].each do |entry|
-      compressed, content = entries.fetch(entry[:name])
-      assert_equal content.bytesize, entry[:size], entry[:name]
-      assert_equal compressed.bytesize, entry[:compressed_size], entry[:name]
+    assert_equal entries.keys, inspection[:files].map { _1[:name] }
+    inspection[:files].each do |file|
+      compressed, content = entries.fetch(file[:name])
+      assert_equal content.bytesize, file[:size], file[:name]
+      assert_equal compressed.bytesize, file[:compressed_size], file[:name]
     end
-    assert_equal [{name: "Input", part: "xl/worksheets/sheet1.xml"}, {name: "Total", part: "xl/worksheets/sheet2.xml"}],
+    assert_equal [{name: "Input", file: "xl/worksheets/sheet1.xml"}, {name: "Total", file: "xl/worksheets/sheet2.xml"}],
       inspection[:sheets]
     assert_empty inspection[:problems]
   end
 
-  def test_a_sheet_part_with_an_absolute_target
+  def test_a_sheet_file_with_an_absolute_target
     parts = XlsxBuilder.parts
     parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].sub('Target="worksheets/sheet2.xml"', 'Target="/xl/worksheets/sheet2.xml"')
-    assert_equal "xl/worksheets/sheet2.xml", inspect_parts(parts)[:sheets].last[:part]
+    assert_equal "xl/worksheets/sheet2.xml", inspect_parts(parts)[:sheets].last[:file]
   end
 
-  def test_lists_duplicate_and_encrypted_entries
+  def test_lists_duplicate_and_encrypted_files
     parts = XlsxBuilder.parts.to_a
     bytes = XlsxBuilder.zip(parts + [parts.last])
-    assert_equal ["the zip has duplicate entries"], IronCalc.inspect_xlsx(bytes)[:problems]
+    assert_equal ["the zip has duplicate files"], IronCalc.inspect_xlsx(bytes)[:problems]
     bytes = XlsxBuilder.zip(parts)
     bytes.setbyte(bytes.rindex("PK\x01\x02".b) + 8, 1)
-    assert_equal ["the zip has encrypted entries"], IronCalc.inspect_xlsx(bytes)[:problems]
+    assert_equal ["the zip has encrypted files"], IronCalc.inspect_xlsx(bytes)[:problems]
   end
 
   def test_an_encrypted_workbook_has_no_sheets_to_list
@@ -42,8 +42,8 @@ class InspectXlsxTest < Minitest::Test
     header = -1
     bytes.setbyte(header + 8, bytes.getbyte(header + 8) | 1) while (header = bytes.index("PK\x01\x02".b, header + 1))
     inspection = IronCalc.inspect_xlsx(bytes)
-    assert_equal ["the zip has encrypted entries"], inspection[:problems]
-    assert_equal XlsxBuilder.parts.size, inspection[:entries].size
+    assert_equal ["the zip has encrypted files"], inspection[:problems]
+    assert_equal XlsxBuilder.parts.size, inspection[:files].size
     assert_empty inspection[:sheets]
   end
 
@@ -58,20 +58,20 @@ class InspectXlsxTest < Minitest::Test
     XlsxBuilder.zip(parts)
   end
 
-  # Which attribute counts depends on its namespace, not on its prefix.
-  def test_finds_the_sheets_the_engine_loads
-    relationships = XlsxBuilder::REL
+  def test_the_relationships_can_have_another_prefix
+    bytes = with_sheet(%(<sheet xmlns:z="#{XlsxBuilder::REL}" name="Input" sheetId="1" z:id="rId1"/>))
+    assert_equal({name: "Input", file: "xl/worksheets/sheet1.xml"}, IronCalc.inspect_xlsx(bytes)[:sheets].first)
+  end
+
+  # The engine picks one by its namespace, which could be the other one.
+  def test_refuses_a_sheet_with_two_names_or_relationships
     {
-      '<sheet xmlns:z="urn:z" z:name="Total" z:id="rId2" name="Input" sheetId="1" r:id="rId1"/>' => %w[Input sheet1],
-      %(<sheet xmlns:z="#{relationships}" name="Input" sheetId="1" z:id="rId1"/>) => %w[Input sheet1],
-      %(<sheet xmlns:z="#{relationships.sub(":", "&#58;")}" name="Input" sheetId="1" z:id="rId1" id="rId2"/>) => %w[Input sheet1],
-      '<sheet z:name="Undeclared" name="Input" sheetId="1" r:id="rId1"/>' => %w[Undeclared sheet1]
-    }.each do |sheet, (name, part)|
-      bytes = with_sheet(sheet)
-      assert_equal({name: name, part: "xl/worksheets/#{part}.xml"}, IronCalc.inspect_xlsx(bytes)[:sheets].first, sheet)
-      model = IronCalc.load_from_xlsx_bytes(bytes, "x", "en", "UTC", "en")
-      assert_equal name, model.get_worksheets_properties.first[:name], sheet
-      assert_equal "Code", model.get_cell_value_by_index(0, 1, 1), sheet
+      '<sheet xmlns:z="urn:z" z:id="rId2" name="Input" sheetId="1" r:id="rId1"/>' => "@id",
+      '<sheet name="Input" sheetId="1" r:id="rId1" id="rId2"/>' => "@id",
+      '<sheet xmlns:z="urn:z" z:name="Total" name="Input" sheetId="1" r:id="rId1"/>' => "@name"
+    }.each do |sheet, field|
+      error = assert_raises(IronCalc::Error, sheet) { IronCalc.inspect_xlsx(with_sheet(sheet)) }
+      assert_equal "xl/workbook.xml: duplicate field `#{field}`", error.message
     end
   end
 
@@ -81,23 +81,23 @@ class InspectXlsxTest < Minitest::Test
     assert_equal %w[Total], inspect_parts(parts)[:sheets].map { _1[:name] }
   end
 
-  def test_raises_for_a_sheet_without_a_part_of_its_own
+  def test_raises_for_a_sheet_without_a_file_of_its_own
     {
       INPUT.sub("rId1", "rId77") => 'sheet "Input" has no relationship "rId77"',
-      INPUT.sub(' r:id="rId1"', "") => "a sheet has no name or relationship",
-      INPUT.sub("rId1", "rId2") => 'sheet "Total" shares its part with another'
+      INPUT.sub(' r:id="rId1"', "") => "missing field `@id`",
+      INPUT.sub("rId1", "rId2") => 'sheet "Total" shares its file with another'
     }.each do |sheet, message|
       error = assert_raises(IronCalc::Error, sheet) { IronCalc.inspect_xlsx(with_sheet(sheet)) }
       assert_equal "xl/workbook.xml: #{message}", error.message
     end
     error = assert_raises(IronCalc::Error) { IronCalc.inspect_xlsx(with_sheet(INPUT, target: "/xl/worksheets/sheet2.xml")) }
-    assert_match(/"Total" shares its part/, error.message)
+    assert_match(/"Total" shares its file/, error.message)
   end
 
   # Each sheet would get its own copy of the target: gigabytes, from a small zip.
   def test_does_not_repeat_a_long_target_for_every_sheet
     bytes = with_sheet(INPUT * 100_000, target: "a" * 1_000_000)
-    assert_match(/shares its part/, assert_raises(IronCalc::Error) { IronCalc.inspect_xlsx(bytes) }.message)
+    assert_match(/shares its file/, assert_raises(IronCalc::Error) { IronCalc.inspect_xlsx(bytes) }.message)
   end
 
   def test_raises_for_what_is_not_an_xlsx
@@ -116,7 +116,7 @@ class InspectXlsxTest < Minitest::Test
   end
 
   # Which makes the declared size an upper limit.
-  def test_refuses_an_entry_larger_than_it_declares
+  def test_refuses_a_file_larger_than_it_declares
     bytes = XlsxBuilder.zip(XlsxBuilder.parts)
     entry = bytes.rindex("xl/workbook.xml".b) - 46
     bytes[entry + 24, 4] = [10].pack("V")
