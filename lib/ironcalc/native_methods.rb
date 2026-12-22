@@ -176,10 +176,10 @@ module IronCalc
   #     +size+ is the most it can unpack to: reading stops with an error past it.
   #   - +sheets+: each worksheet as +{name:, file:}+, +file+ being the name of
   #     the file that holds it. Empty if they can't be read.
-  #   - +problems+: duplicate or encrypted files in the zip, or why the sheets
-  #     can't be read: a missing or damaged file, one over 32 MB, or a sheet
-  #     without a file of its own. A load can still fail when this is empty, as
-  #     the sheets themselves aren't read.
+  #   - +problems+: duplicate files in the zip, or why the sheets can't be read:
+  #     a missing or damaged file, one over 32 MB, or a sheet without a file of
+  #     its own. A load can still fail when this is empty, as the sheets
+  #     themselves aren't read.
   #
   #   @param bytes [String] binary xlsx bytes
   #   @return [Hash] +{files:, sheets:, problems:}+

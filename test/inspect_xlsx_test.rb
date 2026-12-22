@@ -51,23 +51,17 @@ class InspectXlsxTest < Minitest::Test
     assert_equal "xl/worksheets/sheet2.xml", inspect_parts(parts)[:sheets].last[:file]
   end
 
-  def test_lists_duplicate_and_encrypted_files
+  def test_lists_duplicate_files
     parts = XlsxBuilder.parts.to_a
     bytes = XlsxBuilder.zip(parts + [parts.last])
     assert_equal ["the zip has duplicate files"], IronCalc.inspect_xlsx(bytes)[:problems]
-    bytes = XlsxBuilder.zip(parts)
-    bytes.setbyte(bytes.rindex("PK\x01\x02".b) + 8, 1)
-    assert_equal ["the zip has encrypted files"], IronCalc.inspect_xlsx(bytes)[:problems]
   end
 
   def test_an_encrypted_workbook_has_no_sheets_to_list
     bytes = XlsxBuilder.zip(XlsxBuilder.parts)
     header = -1
     bytes.setbyte(header + 8, bytes.getbyte(header + 8) | 1) while (header = bytes.index("PK\x01\x02".b, header + 1))
-    inspection = IronCalc.inspect_xlsx(bytes)
-    assert_equal ["the zip has encrypted files", "xl/_rels/workbook.xml.rels: unsupported Zip archive: Password required to decrypt file"], inspection[:problems]
-    assert_equal XlsxBuilder.parts.size, inspection[:files].size
-    assert_empty inspection[:sheets]
+    assert_unreadable "xl/_rels/workbook.xml.rels: unsupported Zip archive: Password required to decrypt file", bytes
   end
 
   INPUT = '<sheet name="Input" sheetId="1" r:id="rId1"/>'

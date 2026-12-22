@@ -20,8 +20,6 @@ struct File {
     name: String,
     size: u64,
     compressed_size: u64,
-    #[serde(skip)]
-    encrypted: bool,
 }
 
 #[derive(Serialize)]
@@ -49,19 +47,13 @@ pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
             Some(problem.chars().take(MAX_MESSAGE).collect()),
         ),
     };
-    let problem = |applies: bool, problem: &str| applies.then(|| problem.to_string());
-    let problems = [
-        problem(archive.has_duplicate_names(), "the zip has duplicate files"),
-        problem(
-            files.iter().any(|f| f.encrypted),
-            "the zip has encrypted files",
-        ),
-        unreadable,
-    ];
+    let duplicates = archive
+        .has_duplicate_names()
+        .then(|| "the zip has duplicate files".to_string());
     Ok(Inspection {
         files,
         sheets,
-        problems: problems.into_iter().flatten().collect(),
+        problems: duplicates.into_iter().chain(unreadable).collect(),
     })
 }
 
@@ -73,7 +65,6 @@ fn files(archive: &mut Archive) -> ZipResult<Vec<File>> {
             name: file.name()?.into_owned(),
             size: file.size(),
             compressed_size: file.compressed_size(),
-            encrypted: file.encrypted(),
         })
     };
     indexes.map(file).collect()
