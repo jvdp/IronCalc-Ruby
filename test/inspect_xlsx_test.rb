@@ -1,5 +1,6 @@
 require "minitest/autorun"
 require "ironcalc"
+require_relative "fixtures_helper"
 require_relative "xlsx_builder"
 
 class InspectXlsxTest < Minitest::Test
@@ -20,6 +21,20 @@ class InspectXlsxTest < Minitest::Test
     assert_equal [{name: "Input", file: "xl/worksheets/sheet1.xml"}, {name: "Total", file: "xl/worksheets/sheet2.xml"}],
       inspection[:sheets]
     assert_empty inspection[:problems]
+  end
+
+  def test_finds_the_sheets_the_engine_loads_from_its_own_test_workbooks
+    dir = FixturesHelper.dir or skip "engine fixtures not available"
+    paths = Dir[File.join(dir, "**", "*.xlsx")]
+    refute_empty paths
+    paths.each do |path|
+      bytes = File.binread(path)
+      inspection = IronCalc.inspect_xlsx(bytes)
+      sheets = IronCalc.load_from_xlsx_bytes(bytes, "x", "en", "UTC", "en").get_worksheets_properties
+      assert_equal sheets.map { _1[:name] }, inspection[:sheets].map { _1[:name] }, path
+      assert_empty inspection[:sheets].map { _1[:file] } - inspection[:files].map { _1[:name] }, path
+      assert_empty inspection[:problems], path
+    end
   end
 
   def test_a_sheet_file_with_an_absolute_target

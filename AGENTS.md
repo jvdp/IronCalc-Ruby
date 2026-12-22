@@ -60,7 +60,7 @@ bundle exec ruby -Itest test/surface_test.rb -n test_NAME
 - `sheets_test.rb` — `insert_sheet` positioning and `set_sheet_state` visibility.
 - `defined_names_test.rb` — defined names on both APIs, including xlsx and icalc round-trips and undo coverage.
 - `load_threads_test.rb` — other threads during a load, loads at the same time, and interrupted loads.
-- `inspect_xlsx_test.rb` — `inspect_xlsx` on synthetic workbooks from `xlsx_builder.rb`.
+- `inspect_xlsx_test.rb` — `inspect_xlsx` on synthetic workbooks from `xlsx_builder.rb`, and against the engine on all of its test workbooks.
 - `utils_test.rb` — the module-level utility functions.
 - `calc_tests_test.rb` — formula-evaluation regression guard: one test per `calc_tests/**/*.xlsx` fixture, loaded once unevaluated (Excel's cached values) vs once evaluated (IronCalc's recompute), compared cell-by-cell with the engine's relative epsilon (and per-file `METADATA!A1` epsilon/locale overrides, read as cell *content* — the formatted value shows `#VALUE!`). This re-validates the *engine* through the binding on every dependency bump.
 
