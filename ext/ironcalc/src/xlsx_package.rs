@@ -93,7 +93,6 @@ fn tags<T: DeserializeOwned>(
     tag: &str,
 ) -> Result<Vec<T>, String> {
     let zipped = archive.by_name(file).map_err(|e| format!("{file}: {e}"))?;
-    // Reading a file fails when it turns out larger than it declares.
     if zipped.size() > MAX_PARSED {
         return Err(format!("{file} is larger than 32 MB"));
     }
