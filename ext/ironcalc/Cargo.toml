@@ -8,7 +8,8 @@ name = "ironcalc_ruby"
 crate-type = ["cdylib"]
 
 [dependencies]
-magnus = { version = "0.8", features = ["rb-sys"] }
+magnus = { version = "0.8", features = ["bytes", "rb-sys"] }
+bytes = "1"
 # Lets the gem compile on a Ruby that rb-sys has no Rust implementation for yet.
 rb-sys = { version = "0.9", features = ["stable-api-compiled-fallback"] }
 serde = { version = "1.0", features = ["derive"] }

@@ -1,7 +1,8 @@
 use std::io::Cursor;
 
+use bytes::Bytes;
 use magnus::value::Lazy;
-use magnus::{function, method, prelude::*, Error, RHash, RString, Ruby};
+use magnus::{function, method, prelude::*, Error, RHash, Ruby};
 
 use xlsx::base::expressions::types::ParsedReference;
 use xlsx::base::expressions::utils;
@@ -57,16 +58,14 @@ fn read_xlsx(
 }
 
 fn read_xlsx_bytes(
-    bytes: RString,
+    bytes: Bytes,
     name: String,
     locale: String,
     tz: String,
     language_id: String,
 ) -> Result<CoreModel<'static>, Error> {
-    // Copied, as another thread can change the String during the load.
-    let raw = unsafe { bytes.as_slice() }.to_vec();
     call_without_gvl(move || {
-        let workbook = import::load_from_xlsx_bytes(&raw, &name, &locale, &tz)
+        let workbook = import::load_from_xlsx_bytes(&bytes, &name, &locale, &tz)
             .map_err(|e| e.to_string())?;
         CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
     })?
@@ -78,10 +77,9 @@ fn read_icalc(file_name: String, language_id: String) -> Result<CoreModel<'stati
     call_without_gvl(move || import::load_from_icalc(&file_name, language))?.map_err(workbook_error)
 }
 
-fn read_bytes(bytes: RString, language_id: String) -> Result<CoreModel<'static>, Error> {
-    let raw = unsafe { bytes.as_slice() }.to_vec();
+fn read_bytes(bytes: Bytes, language_id: String) -> Result<CoreModel<'static>, Error> {
     call_without_gvl(move || {
-        let workbook: Workbook = bitcode::decode(&raw).map_err(|e| e.to_string())?;
+        let workbook: Workbook = bitcode::decode(&bytes).map_err(|e| e.to_string())?;
         CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
     })?
     .map_err(workbook_error)
@@ -103,7 +101,7 @@ fn load_from_xlsx(
 }
 
 fn load_from_xlsx_bytes(
-    bytes: RString,
+    bytes: Bytes,
     name: String,
     locale: String,
     tz: String,
@@ -116,7 +114,7 @@ fn load_from_icalc(file_name: String, language_id: String) -> Result<Model, Erro
     Ok(Model::new(read_icalc(file_name, language_id)?))
 }
 
-fn load_from_bytes(bytes: RString, language_id: String) -> Result<Model, Error> {
+fn load_from_bytes(bytes: Bytes, language_id: String) -> Result<Model, Error> {
     Ok(Model::new(read_bytes(bytes, language_id)?))
 }
 
@@ -141,7 +139,7 @@ fn create_user_model_from_xlsx(
 }
 
 fn create_user_model_from_xlsx_bytes(
-    bytes: RString,
+    bytes: Bytes,
     name: String,
     locale: String,
     tz: String,
@@ -159,7 +157,7 @@ fn create_user_model_from_icalc(
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
 
-fn create_user_model_from_bytes(bytes: RString, language_id: String) -> Result<UserModel, Error> {
+fn create_user_model_from_bytes(bytes: Bytes, language_id: String) -> Result<UserModel, Error> {
     let model = read_bytes(bytes, language_id)?;
     Ok(UserModel::new(CoreUserModel::from_model(model)))
 }
