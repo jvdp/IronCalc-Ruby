@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::io::Cursor;
 
 use magnus::value::StaticSymbol;
+use bytes::Bytes;
 use magnus::{RArray, RString, Ruby, Value};
 
 use xlsx::base::expressions::types::Area;
@@ -51,11 +52,10 @@ impl UserModel {
 
     // Collaboration (diff queue) --------------------------------------------
 
-    pub fn apply_external_diffs(&self, external_diffs: RString) -> Result<(), magnus::Error> {
-        let bytes = unsafe { external_diffs.as_slice() }.to_vec();
+    pub fn apply_external_diffs(&self, external_diffs: Bytes) -> Result<(), magnus::Error> {
         self.model
             .borrow_mut()
-            .apply_external_diffs(&bytes)
+            .apply_external_diffs(&external_diffs)
             .map_err(workbook_error)
     }
 
