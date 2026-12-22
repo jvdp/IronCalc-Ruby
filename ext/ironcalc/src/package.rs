@@ -1,13 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
-use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, XmlVersion};
+use quick_xml::escape::unescape;
+use quick_xml::events::Event;
+use quick_xml::name::{Namespace, ResolveResult};
+use quick_xml::{NsReader, XmlVersion};
 use serde::Serialize;
 use zip::ZipArchive;
 
 const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// The most `inspect` unpacks of each of these two parts.
 const MAX_INSPECTED: u64 = 32 << 20;
@@ -37,24 +40,27 @@ pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
     let problems = problems(package)?;
     let mut archive = ZipArchive::new(Cursor::new(package)).map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
+    let mut is_readable = true;
     for index in 0..archive.len() {
         let file = archive.by_index_raw(index).map_err(|e| e.to_string())?;
-        entries.push(Entry {
+        let entry = Entry {
             name: file.name().map_err(|e| e.to_string())?.into_owned(),
             size: file.size(),
             compressed_size: file.compressed_size(),
-        });
+        };
+        if [WORKBOOK, WORKBOOK_RELS].contains(&entry.name.as_str()) {
+            // Reading an entry fails when it turns out larger than it declares.
+            if entry.size > MAX_INSPECTED {
+                return Err(format!("{} is larger than 32 MB", entry.name));
+            }
+            is_readable &= !file.encrypted();
+        }
+        entries.push(entry);
     }
-    // Reading an entry fails when it turns out larger than it declares.
-    let is_read = |e: &&Entry| [WORKBOOK, WORKBOOK_RELS].contains(&e.name.as_str());
-    if let Some(entry) = entries
-        .iter()
-        .filter(is_read)
-        .find(|e| e.size > MAX_INSPECTED)
-    {
-        return Err(format!("{} is larger than 32 MB", entry.name));
-    }
-    let sheets = worksheets(package)?;
+    let sheets = match is_readable {
+        true => worksheets(package)?,
+        false => Vec::new(),
+    };
     Ok(Inspection {
         entries,
         sheets: sheets
@@ -99,45 +105,75 @@ pub(crate) fn read(package: &[u8], name: &str) -> Result<Vec<u8>, String> {
     Ok(content)
 }
 
-/// An attribute's value with entities resolved, by local name.
-pub(crate) fn attribute(element: &BytesStart, name: &str) -> Option<String> {
-    let found = element
-        .attributes()
-        .flatten()
-        .find(|a| a.key.local_name().as_ref() == name)?;
-    let value = found.normalized_value(XmlVersion::Implicit1_0).ok()?;
-    Some(value.into_owned())
-}
-
-/// The start tags with one of these local names, in document order.
-pub(crate) fn elements(xml: &[u8], names: &[&str]) -> Result<Vec<BytesStart<'static>>, String> {
-    let mut reader = Reader::from_reader(xml);
+/// Some attributes of each element with this local name. As in the engine, an
+/// attribute matches by its namespace, and one with an undeclared prefix has none.
+fn attributes<const N: usize>(
+    xml: &[u8],
+    element: &str,
+    wanted: [(Option<&str>, &str); N],
+) -> Result<Vec<[Option<String>; N]>, String> {
+    let mut reader = NsReader::from_reader(xml);
     let mut found = Vec::new();
     loop {
-        match reader.read_event().map_err(|e| e.to_string())? {
+        let start = match reader.read_event().map_err(|e| e.to_string())? {
             Event::Eof => return Ok(found),
-            Event::Start(e) | Event::Empty(e) if names.contains(&e.local_name().as_ref()) => {
-                found.push(e.into_owned())
-            }
-            _ => {}
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == element => e,
+            _ => continue,
+        };
+        let mut values = [const { None }; N];
+        for attribute in start.attributes() {
+            let attribute = attribute.map_err(|e| e.to_string())?;
+            let (namespace, name) = reader.resolver().resolve_attribute(attribute.key);
+            let namespace = match namespace {
+                ResolveResult::Bound(Namespace(n)) => Some(unescape(n).map_err(|e| e.to_string())?),
+                _ => None,
+            };
+            let this = (namespace.as_deref(), name.as_ref());
+            let Some(at) = wanted.iter().position(|w| *w == this) else {
+                continue;
+            };
+            let value = attribute.normalized_value(XmlVersion::Implicit1_0);
+            values[at].get_or_insert(value.map_err(|e| e.to_string())?.into_owned());
         }
+        found.push(values);
     }
 }
 
-/// The name and part of each worksheet, in the order the engine loads them.
+/// The name and part of each worksheet, in the order the engine loads them. No
+/// two share a part: a small file could repeat a long part name very often.
 pub(crate) fn worksheets(package: &[u8]) -> Result<Vec<(String, String)>, String> {
-    let rels = elements(&read(package, WORKBOOK_RELS)?, &["Relationship"])?;
-    let rels: HashMap<_, _> = rels.iter().map(|rel| (attribute(rel, "Id"), rel)).collect();
-    let sheets = elements(&read(package, WORKBOOK)?, &["sheet"])?;
-    let part = |sheet: &BytesStart| {
-        let rel = rels.get(&attribute(sheet, "id"))?;
-        let target = attribute(rel, "Target")?;
+    let wanted = [(None, "Id"), (None, "Type"), (None, "Target")];
+    let mut rels = HashMap::new();
+    for rel in attributes(&read(package, WORKBOOK_RELS)?, "Relationship", wanted)? {
+        let [Some(id), Some(kind), Some(target)] = rel else {
+            return Err(format!("{WORKBOOK_RELS}: a relationship is incomplete"));
+        };
+        rels.insert(id, (kind, target));
+    }
+    let wanted = [(None, "name"), (Some(RELATIONSHIPS), "id")];
+    let (mut sheets, mut parts) = (Vec::new(), HashSet::new());
+    for sheet in attributes(&read(package, WORKBOOK)?, "sheet", wanted)? {
+        let [Some(name), Some(id)] = sheet else {
+            return Err(format!("{WORKBOOK}: a sheet has no name or relationship"));
+        };
+        let Some((kind, target)) = rels.get(&id) else {
+            return Err(format!(
+                "{WORKBOOK}: sheet {name:?} has no relationship {id:?}"
+            ));
+        };
+        if !kind.ends_with("worksheet") {
+            continue;
+        }
         let part = match target.strip_prefix('/') {
             Some(absolute) => absolute.to_string(),
             None => format!("xl/{target}"),
         };
-        let is_worksheet = attribute(rel, "Type")?.ends_with("worksheet");
-        is_worksheet.then_some((attribute(sheet, "name")?, part))
-    };
-    Ok(sheets.iter().filter_map(part).collect())
+        if !parts.insert(part.clone()) {
+            return Err(format!(
+                "{WORKBOOK}: sheet {name:?} shares its part with another"
+            ));
+        }
+        sheets.push((name, part));
+    }
+    Ok(sheets)
 }

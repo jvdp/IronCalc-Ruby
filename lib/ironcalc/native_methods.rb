@@ -175,13 +175,14 @@ module IronCalc
   #     +size+ is what the zip declares, and the most the entry can unpack to:
   #     a load fails on one that turns out larger.
   #   - +sheets+: each worksheet as +{name:, part:}+, +part+ being the entry
-  #     that holds it.
+  #     that holds it. Empty if the workbook is encrypted.
   #   - +problems+: whether the zip has duplicate or encrypted entries.
   #
   #   @param bytes [String] binary xlsx bytes
   #   @return [Hash] +{entries:, sheets:, problems:}+
-  #   @raise [IronCalc::Error] if the bytes aren't a readable zip, or if
-  #     +xl/workbook.xml+ or its rels are missing or larger than 32 MB
+  #   @raise [IronCalc::Error] if the bytes aren't a readable zip, if
+  #     +xl/workbook.xml+ or its rels are missing or larger than 32 MB, or if a
+  #     sheet has no part or shares it with another
 
   # @!method parse_reference_a1(reference)
   #   @!scope class
