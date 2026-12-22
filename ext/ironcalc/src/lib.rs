@@ -15,11 +15,12 @@ use xlsx::import;
 mod error;
 mod gvl;
 mod model;
+mod package;
 mod user_model;
 
 use error::{workbook_error, IRONCALC_ERROR};
 use gvl::call_without_gvl;
-use model::Model;
+use model::{to_ruby, Model};
 use user_model::UserModel;
 
 fn language(language_id: &str) -> Result<&'static str, Error> {
@@ -222,6 +223,11 @@ fn all_timezones() -> Vec<String> {
     get_all_timezones()
 }
 
+fn inspect_xlsx(bytes: RString) -> Result<magnus::Value, Error> {
+    let inspection = package::inspect(unsafe { bytes.as_slice() }).map_err(workbook_error)?;
+    to_ruby(&inspection)
+}
+
 /// Saves and loads a small workbook, so that the tables the engine builds on
 /// first use exist before any load runs without the lock. A process forked
 /// while another thread builds one would wait for it forever. `=@input` is the
@@ -293,6 +299,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_module_function("parse_reference_r1c1", function!(parse_reference_r1c1, 1))?;
     module.define_module_function("get_supported_locales", function!(supported_locales, 0))?;
     module.define_module_function("get_all_timezones", function!(all_timezones, 0))?;
+    module.define_module_function("inspect_xlsx", function!(inspect_xlsx, 1))?;
 
     // Raw API: IronCalc::Model
     let model_class = module.define_class("Model", ruby.class_object())?;

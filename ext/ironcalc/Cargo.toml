@@ -17,3 +17,6 @@ bitcode = "0.6.8"
 # The IronCalc engine, published on crates.io as `ironcalc`. Renamed to `xlsx`
 # here so the source can refer to `xlsx::base`, `xlsx::import`, `xlsx::export`.
 xlsx = { package = "ironcalc", version = "0.9.1" }
+# The libraries the engine's importer reads xlsx with, with the same features.
+zip = { version = "9.1.2", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"

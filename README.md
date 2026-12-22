@@ -187,8 +187,9 @@ IronCalc.parse_reference_a1("$B3")     # => {row: 3, column: 2, absolute_row: fa
 IronCalc.quote_name("My Sheet")        # => "'My Sheet'"
 ```
 
-Also `parse_reference_r1c1`, the `is_valid_*` checks, `get_supported_locales`
-and `get_all_timezones`; see the [`IronCalc` module](https://jvdp.github.io/IronCalc-Ruby/IronCalc.html).
+Also `parse_reference_r1c1`, the `is_valid_*` checks, `get_supported_locales`,
+`get_all_timezones`, and `inspect_xlsx`, which lists the entries, sheets and
+problems of an xlsx file without loading it; see the [`IronCalc` module](https://jvdp.github.io/IronCalc-Ruby/IronCalc.html).
 
 Errors raised by the engine surface as `IronCalc::Error`.
 

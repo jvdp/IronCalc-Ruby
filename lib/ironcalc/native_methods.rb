@@ -167,6 +167,24 @@ module IronCalc
   #   @param name [String]
   #   @return [String]
 
+  # @!method inspect_xlsx(bytes)
+  #   @!scope class
+  #   What an xlsx file holds, read without loading it:
+  #
+  #   - +entries+: each entry of the zip as +{name:, size:, compressed_size:}+,
+  #     with the sizes the zip declares, which a damaged or hostile file can
+  #     misstate.
+  #   - +sheets+: each worksheet as +{name:, part:}+, +part+ being the entry
+  #     that holds it.
+  #   - +problems+: duplicate or encrypted entries, and the workbook settings
+  #     IronCalc ignores, which make Excel calculate differently: 1904 dates
+  #     and precision as displayed.
+  #
+  #   @param bytes [String] binary xlsx bytes
+  #   @return [Hash] +{entries:, sheets:, problems:}+
+  #   @raise [IronCalc::Error] if the bytes aren't a readable zip, or it lacks
+  #     +xl/workbook.xml+ or its rels
+
   # @!method parse_reference_a1(reference)
   #   @!scope class
   #   Parses A1 notation into +{ row:, column:, absolute_row:, absolute_column: }+,
