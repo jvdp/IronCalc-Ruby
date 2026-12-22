@@ -176,14 +176,14 @@ module IronCalc
   #     +size+ is the most it can unpack to: a load fails on a file that turns
   #     out larger.
   #   - +sheets+: each worksheet as +{name:, file:}+, +file+ being the name of
-  #     the file that holds it. Empty if the workbook is encrypted.
-  #   - +problems+: whether the zip has duplicate or encrypted files.
+  #     the file that holds it. Empty if they can't be read.
+  #   - +problems+: what is wrong with the file: duplicate or encrypted files in
+  #     the zip, or why the sheets can't be read, such as a missing file, one
+  #     over 32 MB, or a sheet that shares its file with another.
   #
   #   @param bytes [String] binary xlsx bytes
   #   @return [Hash] +{files:, sheets:, problems:}+
-  #   @raise [IronCalc::Error] if the bytes aren't a readable zip, if
-  #     +xl/workbook.xml+ or its rels are missing, damaged or larger than 32 MB,
-  #     or if a sheet has no file or shares it with another
+  #   @raise [IronCalc::Error] if the bytes aren't a readable zip
 
   # @!method parse_reference_a1(reference)
   #   @!scope class
