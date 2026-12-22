@@ -1110,7 +1110,8 @@ module IronCalc
   #
   # Formula results the changes alter are written back as well, except where
   # the engine's can't be trusted: cells whose cached result it disagreed with
-  # when the file was loaded, formulas with something it doesn't support,
+  # when the file was loaded, formulas with something it doesn't support or
+  # with a SUMPRODUCT, LOOKUP or SUBTOTAL it may not evaluate as Excel does,
   # cells with a volatile function such as +TODAY+, and every cell that depends
   # on one of those. In a workbook with 1904 dates or precision as displayed it
   # writes none. {#check} says which it leaves

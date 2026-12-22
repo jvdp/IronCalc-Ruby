@@ -13,6 +13,7 @@ class XlsxPatchTest < Minitest::Test
   DISAGREES = " is or depends on a result IronCalc and the file disagree on".freeze
   VOLATILE = " is or depends on a volatile function (TODAY, NOW, RAND, ...)".freeze
   UNSUPPORTED = " is or depends on something IronCalc doesn't support: a function, a name, a LAMBDA or a formula in a merged cell".freeze
+  SUSPECT = " is or depends on a SUMPRODUCT, LOOKUP or SUBTOTAL that IronCalc can calculate differently from Excel".freeze
 
   def workbook(descriptors: false, comment: "", **parts)
     XlsxBuilder.zip(XlsxBuilder.parts(**parts), descriptors: descriptors, comment: comment)
@@ -418,6 +419,23 @@ class XlsxPatchTest < Minitest::Test
     assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "F2"), "<v>750</v>"
   end
 
+  def test_leaves_a_lookup_in_a_computed_array
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>LOOKUP(2,1/(B2:B4&gt;5),B2:B4)</f><v>10</v></c><c r="G2"><f>LOOKUP(99,G1:G1)</f><v>5</v></c>')))
+    patch.update_cell_with_number(INPUT, 4, 2, 50)
+    patch.update_cell_with_number(INPUT, 1, 7, 50)
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{SUSPECT}"], patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "G2"), "<v>50</v>"
+  end
+
+  def test_leaves_a_subtotal_over_hidden_rows
+    rows = rows_with('<c r="F2"><f>SUBTOTAL(9,B2:B4)</f><v>10</v></c><c r="G2"><f>SUBTOTAL(9,B5:B7)</f><v>0</v></c>').sub('<row r="3"', '<row r="3" hidden="1"')
+    patch = patch_of(workbook(input_rows: rows))
+    patch.update_cell_with_number(INPUT, 3, 2, 50)
+    patch.update_cell_with_number(INPUT, 5, 2, 5)
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{SUSPECT}"], patch.check
+    assert_includes cell(part(patch.to_xlsx_bytes, SHEET1), "G2"), "<v>5</v>"
+  end
+
   def test_leaves_results_that_depend_on_a_formula_in_a_covered_cell
     cells = ['<c r="A1"><v>1</v></c>', '<c r="B1"/>', '<c r="C1"><f>A1*0</f><v>0</v></c>', '<c r="D1"><f>C1+1</f><v>1</v></c>', '<c r="E1"><f>A1+1</f><v>2</v></c>']
     patch = patch_of(XlsxBuilder.zip(total_with(*cells, after: '<mergeCells count="1"><mergeCell ref="B1:C1"/></mergeCells>')))
@@ -564,6 +582,21 @@ class XlsxPatchTest < Minitest::Test
     out = patch.to_xlsx_bytes
     assert_equal '<c r="B3" s="1"><v>250</v></c>', cell(part(out, SHEET1), "B3")
     assert_equal '<c r="A4" s="1" t="n"/>', cell(part(out, SHEET1), "A4")
+  end
+
+  def test_leaves_an_implicit_intersection_inside_sumproduct
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUMPRODUCT(ROUND(Input!B2:B10,0))</f><v>10</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 250)
+    assert_equal ["#{NOT_WRITTEN}Input!F2#{SUSPECT}"], patch.check
+    patch.to_xlsx_bytes
+  end
+
+  def test_leaves_a_criteria_function_inside_sumproduct
+    patch = patch_of(workbook(input_rows: rows_with('<c r="F2"><f>SUMPRODUCT((B2:B10&lt;&gt;"")*(COUNTIFS(B2:B10,B2:B10)&gt;1))</f><v>0</v></c><c r="G2" t="str"><f>IF(F2=0,"OK","double")</f><v>OK</v></c>')))
+    patch.update_cell_with_number(INPUT, 3, 2, 10)
+    warnings = patch.check
+    assert_equal 1, warnings.size
+    assert_match(/Input!F2 \(2 cells in all\).*SUMPRODUCT/, warnings.first)
   end
 
   # Each cell reads the one before it, in turn one row up and one column left.

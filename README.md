@@ -199,9 +199,9 @@ keep, such as one to a formula cell or a locked cell on a protected sheet:
 `check` lists the reasons, and `to_xlsx_bytes` raises
 `IronCalc::XlsxPatch::Refused`. Formula results that change are written back,
 except in cells where IronCalc disagreed with the file's cached result before
-the change, formulas it doesn't support, volatile cells (`TODAY`, …), and cells
-that depend on one of those. In a workbook with 1904 dates or precision as
-displayed, none are.
+the change, formulas it doesn't support or can calculate differently from
+Excel, volatile cells (`TODAY`, …), and cells that depend on one of those. In a
+workbook with 1904 dates or precision as displayed, none are.
 
 ### Utilities
 

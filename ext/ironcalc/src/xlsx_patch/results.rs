@@ -12,9 +12,10 @@ const EPSILON: f64 = 5e-8;
 const MAX_TEXT: usize = 32_767;
 
 /// Why a result isn't written. A cell is listed under the first that covers it.
-const REASONS: [&str; 4] = [
+const REASONS: [&str; 5] = [
     "something IronCalc doesn't support: a function, a name, a LAMBDA or a formula in a merged cell",
     "a result IronCalc and the file disagree on",
+    "a SUMPRODUCT, LOOKUP or SUBTOTAL that IronCalc can calculate differently from Excel",
     "a volatile function (TODAY, NOW, RAND, ...)",
     "an array formula whose range changes, or a result Excel can't give",
 ];
@@ -126,7 +127,7 @@ pub(crate) fn changed(
             unwritable.push(anchor);
         }
         // The engine can miss that the result of such a cell changes.
-        let is_doubtful = trust.unsupported.contains(at);
+        let is_doubtful = trust.suspect.contains(at) || trust.unsupported.contains(at);
         if differs || is_doubtful || !same(&value(file, at), &result) {
             differing.push((at, result));
         }
@@ -136,6 +137,7 @@ pub(crate) fn changed(
     let reasons = [
         &trust.unsupported,
         &trust.disagrees,
+        &trust.suspect,
         &trust.volatile,
         &unwritable,
     ];

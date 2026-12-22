@@ -14,6 +14,16 @@ use super::results::{result_cells, same, value, At, Value};
 /// Functions whose result changes without a change to the workbook.
 const VOLATILE: [&str; 5] = ["TODAY", "NOW", "RAND", "RANDBETWEEN", "_xlfn.RANDARRAY"];
 
+/// Functions the engine gives a single criterion where SUMPRODUCT gives many.
+const CRITERIA: [&str; 6] = [
+    "COUNTIF",
+    "COUNTIFS",
+    "SUMIF",
+    "SUMIFS",
+    "AVERAGEIF",
+    "AVERAGEIFS",
+];
+
 /// An area up to this many cells is indexed by cell.
 const SMALL: i32 = 32;
 
@@ -50,6 +60,12 @@ struct Formula {
     volatile: bool,
     /// Has a part the engine can't resolve, which an IF or IFERROR can hide.
     unsupported: bool,
+    /// A SUMPRODUCT where Excel evaluates arrays and the engine may not: around
+    /// a criteria function, or an implicit intersection. The importer inserts
+    /// the latter wherever a function takes a scalar and gets a range. Or a
+    /// LOOKUP in a computed array, where the engine stumbles over errors.
+    suspect: bool,
+    has_subtotal: bool,
     /// The variables of its LETs.
     variables: HashSet<String>,
 }
@@ -101,7 +117,8 @@ fn area(node: &Node, (row, column): (i32, i32)) -> Option<Area> {
 }
 
 impl Formula {
-    fn read(&mut self, node: &Node, at: (i32, i32), names: &mut Parser) {
+    fn read(&mut self, node: &Node, at: (i32, i32), in_sumproduct: bool, names: &mut Parser) {
+        let mut inside = in_sumproduct;
         let children: Vec<&Node> = match node {
             Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
                 self.areas.extend(area(node, at));
@@ -126,7 +143,9 @@ impl Formula {
                 let name = kind.to_xlsx_string();
                 let name = name.as_str();
                 self.volatile |= VOLATILE.contains(&name);
+                self.suspect |= in_sumproduct && CRITERIA.contains(&name);
                 self.reads_anything |= matches!(name, "OFFSET" | "INDIRECT");
+                self.has_subtotal |= name == "SUBTOTAL";
                 if name == "_xlfn.LET" {
                     self.variables
                         .extend(args.iter().step_by(2).filter_map(|arg| match arg {
@@ -134,12 +153,21 @@ impl Formula {
                             _ => None,
                         }));
                 }
+                if let ("LOOKUP", Some(vector)) = (name, args.get(1)) {
+                    let is_name = matches!(vector, Node::DefinedNameKind(_));
+                    self.suspect |= !is_name && area(vector, at).is_none();
+                }
                 if let ("SUMIF" | "AVERAGEIF", [range, _, values]) = (name, &args[..]) {
                     // Ranges of different sizes are read past their ends.
                     let size = |node| area(node, at).map(|(_, r1, c1, r2, c2)| (r2 - r1, c2 - c1));
                     self.reads_anything |= size(range).is_none() || size(range) != size(values);
                 }
+                inside |= name == "SUMPRODUCT";
                 args.iter().collect()
+            }
+            Node::ImplicitIntersection { child, .. } => {
+                self.suspect |= in_sumproduct;
+                vec![child]
             }
             Node::OpRangeKind { left, right } => {
                 self.reads_anything = true;
@@ -150,9 +178,9 @@ impl Formula {
             | Node::OpProductKind { left, right, .. }
             | Node::OpPowerKind { left, right }
             | Node::CompareKind { left, right, .. } => vec![left, right],
-            Node::SpillRangeOperator { child }
-            | Node::UnaryKind { right: child, .. }
-            | Node::ImplicitIntersection { child, .. } => vec![child],
+            Node::SpillRangeOperator { child } | Node::UnaryKind { right: child, .. } => {
+                vec![child]
+            }
             Node::LambdaDefKind { body, .. } => {
                 // Its parameters can't be told from unknown names.
                 self.unsupported = true;
@@ -180,7 +208,7 @@ impl Formula {
             _ => return,
         };
         for child in children {
-            self.read(child, at, names);
+            self.read(child, at, inside, names);
         }
     }
 }
@@ -201,6 +229,7 @@ pub(crate) struct Trust {
     pub(crate) results: Vec<Value>,
     pub(crate) unsupported: Cells,
     pub(crate) disagrees: Cells,
+    pub(crate) suspect: Cells,
     pub(crate) volatile: Cells,
 }
 
@@ -216,7 +245,16 @@ impl Trust {
             let is_result = cell.get_formula().is_some() || super::is_spill(&cell);
             (is_result || lost.contains(&at)).then_some(())
         };
-        let (mut volatile, mut unsupported) = (Vec::new(), Vec::new());
+        let hidden: Vec<BTreeSet<i32>> = file
+            .worksheets
+            .iter()
+            .map(|w| w.rows.iter().filter(|r| r.hidden).map(|r| r.r).collect())
+            .collect();
+        let hides = |&(sheet, r1, _, r2, _): &Area| {
+            let rows = hidden.get(sheet);
+            rows.is_some_and(|rows| rows.range(r1..=r2).next().is_some())
+        };
+        let (mut volatile, mut suspect, mut unsupported) = (Vec::new(), Vec::new(), Vec::new());
         let mut readers = Readers::default();
         for (at, anchor) in result_cells(file) {
             if at != anchor {
@@ -228,14 +266,19 @@ impl Trust {
             let id = cell.and_then(|cell| cell.get_formula()).unwrap_or(-1);
             let mut formula = Formula::default();
             match model.parsed_formulas[sheet].get(id as usize) {
-                Some((node, _)) => formula.read(node, (row, column), &mut names),
+                Some((node, _)) => formula.read(node, (row, column), false, &mut names),
                 None => formula.reads_anything = true,
             }
+            // The engine can't tell rows a filter hides from other hidden rows.
+            formula.suspect |= formula.has_subtotal && formula.areas.iter().any(hides);
             if formula.unsupported {
                 unsupported.push(at);
             }
             if formula.volatile {
                 volatile.push(at);
+            }
+            if formula.suspect {
+                suspect.push(at);
             }
             if formula.reads_anything {
                 readers.of_anything.push(at);
@@ -260,11 +303,13 @@ impl Trust {
                 .collect(),
             unsupported: Cells::default(),
             disagrees: Cells::default(),
+            suspect: Cells::default(),
             volatile: Cells::default(),
         };
         unsupported.extend(lost);
         trust.unsupported = trust.dependents(unsupported);
         trust.volatile = trust.dependents(volatile);
+        trust.suspect = trust.dependents(suspect);
         // A cell that depends on a volatile one can differ because of it.
         let disagrees = result_cells(file)
             .zip(&trust.results)
