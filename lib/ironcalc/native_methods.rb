@@ -1108,8 +1108,13 @@ module IronCalc
   # it has in the file; a new cell takes the row's style, then the column's.
   # Text is written as an inline string, so +sharedStrings.xml+ is untouched.
   #
-  # Formula results stay as the file has them, and the workbook is marked
-  # +fullCalcOnLoad+, so that Excel recalculates them when it opens the file.
+  # Formula results the changes alter are written back as well, except where
+  # the engine's can't be trusted: cells whose cached result it disagreed with
+  # when the file was loaded, formulas with something it doesn't support,
+  # cells with a volatile function such as +TODAY+, and every cell that depends
+  # on one of those. In a workbook with 1904 dates or precision as displayed it
+  # writes none. {#check} says which it leaves
+  # as they are. Either way the workbook is marked +fullCalcOnLoad+.
   #
   #   patch = IronCalc::XlsxPatch.new(bytes, "en", "UTC", "en")
   #   patch.update_cell_with_number(0, 3, 2, 250)
@@ -1118,7 +1123,8 @@ module IronCalc
   class XlsxPatch
     # @!method new(bytes, locale, tz, language_id)
     #   @!scope class
-    #   Loads the bytes of an xlsx file and evaluates it, so reads return the
+    #   Loads the bytes of an xlsx file and evaluates it once, to compare the
+    #   engine's results with the cached ones. Reads therefore return the
     #   engine's results, not the cached values.
     #   @param bytes [String] binary xlsx bytes
     #   @param locale [String]
@@ -1222,6 +1228,13 @@ module IronCalc
     #   locked too), a covered cell of a merged range, a cell inside an array
     #   formula's range other than its anchor, a table's column header, a cell
     #   with +cm+/+vm+ metadata, or text over 32,767 characters.
+    #
+    #   Also lists, starting +"formula results not written: "+, which results
+    #   may be out of date in the file because they are not written back, one
+    #   line per reason.
+    #   Those don't stop the save. It can miss one in a workbook with empty cells
+    #   marked as numbers (`<c t="n"></c>`, as openpyxl writes them), which the
+    #   engine reads as 0.
     #   @return [Array<String>] empty when everything can be saved
 
     # @!method to_xlsx_bytes

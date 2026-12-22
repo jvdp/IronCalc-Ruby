@@ -197,8 +197,11 @@ It offers the value setters (`update_cell_with_number`, `_text`, `_bool`,
 `range_clear_contents`) and the readers, and refuses to save a change it can't
 keep, such as one to a formula cell or a locked cell on a protected sheet:
 `check` lists the reasons, and `to_xlsx_bytes` raises
-`IronCalc::XlsxPatch::Refused`. Formula results stay as the file has them, and
-the workbook is marked to be recalculated when it is opened.
+`IronCalc::XlsxPatch::Refused`. Formula results that change are written back,
+except in cells where IronCalc disagreed with the file's cached result before
+the change, formulas it doesn't support, volatile cells (`TODAY`, …), and cells
+that depend on one of those. In a workbook with 1904 dates or precision as
+displayed, none are.
 
 ### Utilities
 

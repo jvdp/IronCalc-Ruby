@@ -4,6 +4,7 @@ use std::ops::Range;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
+use xlsx::base::types::MergedCell;
 
 use super::parts::{is_true, without};
 use super::results::Value;
@@ -13,8 +14,8 @@ pub(crate) type Position = (i32, i32);
 
 pub(crate) struct Write {
     pub(crate) value: Value,
-    /// The style a cell that isn't in the file yet gets.
-    pub(crate) style: i32,
+    /// The style a cell that isn't in the file yet gets; None for a result.
+    pub(crate) style: Option<i32>,
 }
 
 pub(crate) fn cell_name((row, column): Position) -> String {
@@ -58,7 +59,7 @@ fn cell_xml(mut tag: BytesStart, formula: &str, write: &Write) -> String {
             let encoded = encode(t);
             let text = escape(&encoded);
             // The engine's importer doesn't decode `_xHHHH_` in inline strings.
-            match encoded == *t {
+            match write.style.is_some() && encoded == *t {
                 true => (
                     Some("inlineStr"),
                     format!("<is><t xml:space=\"preserve\">{text}</t></is>"),
@@ -84,8 +85,8 @@ fn new_cells(writes: &mut BTreeMap<Position, Write>, end: Position, mut row: i32
         }
         let mut tag = BytesStart::new("c");
         tag.push_attribute(("r", cell_name(position).as_str()));
-        if write.style != 0 {
-            tag.push_attribute(("s", write.style.to_string().as_str()));
+        if let Some(style) = write.style.filter(|s| *s != 0) {
+            tag.push_attribute(("s", style.to_string().as_str()));
         }
         out += &cell_xml(tag, "", &write);
     }
@@ -98,6 +99,28 @@ fn new_cells(writes: &mut BTreeMap<Position, Write>, end: Position, mut row: i32
 fn position(cell: &BytesStart) -> Position {
     let reference = attribute(cell, "r").and_then(|r| parse_reference_a1(&r));
     reference.map_or((0, 0), |r| (r.row, r.column))
+}
+
+/// The formula cells inside merged ranges, which the engine loads as blank.
+pub(crate) fn covered_formulas(
+    part: &[u8],
+    merged: &[MergedCell],
+) -> Result<Vec<Position>, String> {
+    let mut reader = Reader::from_reader(part);
+    let (mut found, mut at) = (Vec::new(), (0, 0));
+    loop {
+        match reader.read_event().map_err(|e| e.to_string())? {
+            Event::Eof => return Ok(found),
+            Event::Start(e) if e.name().0 == "c" => at = position(&e),
+            Event::Start(e) | Event::Empty(e) if e.name().0 == "f" => {
+                let covers = |m: &MergedCell| m.contains(at.0, at.1) && (m.row, m.column) != at;
+                if merged.iter().any(covers) {
+                    found.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A written cell while its children are read.
@@ -175,7 +198,7 @@ pub(crate) fn patch(
                     out.extend(new_cells(&mut writes, position, position.0).bytes());
                     if let Some(write) = writes.remove(&position) {
                         let has_metadata = ["cm", "vm"].iter().any(|a| attribute(e, a).is_some());
-                        if has_metadata {
+                        if write.style.is_some() && has_metadata {
                             let name = cell_name(position);
                             return Err(format!("{name} carries cell metadata (cm/vm)"));
                         }

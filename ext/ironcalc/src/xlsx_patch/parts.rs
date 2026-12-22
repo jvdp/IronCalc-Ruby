@@ -67,6 +67,26 @@ pub(crate) fn is_true(element: &BytesStart, name: &str) -> bool {
     attribute(element, name).is_some_and(|value| value == "1" || value == "true")
 }
 
+/// The settings that make Excel calculate differently from IronCalc, which
+/// ignores them.
+pub(crate) fn unsupported_settings(workbook: &[u8]) -> Result<Vec<&'static str>, String> {
+    let settings = elements(workbook, &["workbookPr", "calcPr"])?;
+    let full_precision = |e: &BytesStart| attribute(e, "fullPrecision");
+    let rounds = |value: String| value == "0" || value == "false";
+    let found = [
+        (
+            settings.iter().any(|e| is_true(e, "date1904")),
+            "1904 dates",
+        ),
+        (
+            settings.iter().filter_map(full_precision).any(rounds),
+            "precision as displayed",
+        ),
+    ];
+    let used = found.into_iter().filter(|(uses, _)| *uses);
+    Ok(used.map(|(_, setting)| setting).collect())
+}
+
 /// The elements of a workbook that a `<calcPr>` can follow directly.
 const BEFORE_CALC_PR: [&str; 4] = [
     "sheets",

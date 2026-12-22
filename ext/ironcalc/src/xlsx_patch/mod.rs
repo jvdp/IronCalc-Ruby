@@ -18,9 +18,11 @@ use crate::package;
 mod parts;
 mod results;
 mod sheet;
+mod trust;
 
 use results::{value, At, Value as CellValue};
 use sheet::{cell_name, Write};
+use trust::Trust;
 
 /// `IronCalc::XlsxPatch::Refused`, raised by `to_xlsx_bytes` with the reasons
 /// in `@reasons`.
@@ -62,6 +64,8 @@ pub struct XlsxPatch {
     /// The workbook as the file has it, with the cached results: loading it
     /// into a model already overwrites some.
     file: Workbook,
+    trust: Trust,
+    unsupported_settings: Vec<&'static str>,
     touched: RefCell<BTreeSet<At>>,
     evaluated: StdCell<bool>,
 }
@@ -69,6 +73,7 @@ pub struct XlsxPatch {
 #[derive(Default)]
 struct Plan {
     refusals: Vec<String>,
+    warnings: Vec<String>,
     parts: HashMap<String, Vec<u8>>,
 }
 
@@ -93,10 +98,25 @@ impl XlsxPatch {
                 "the worksheets in the package don't match the ones the engine loaded",
             ));
         }
+        let mut lost = Vec::new();
+        for (sheet, (worksheet, (_, part))) in file.worksheets.iter().zip(&worksheets).enumerate() {
+            let merged = &worksheet.merged_cells;
+            if !merged.is_empty() {
+                let found = package::read(&bytes, part)
+                    .and_then(|part| sheet::covered_formulas(&part, merged))
+                    .map_err(workbook_error)?;
+                lost.extend(found.into_iter().map(|(row, column)| (sheet, row, column)));
+            }
+        }
+        let unsupported_settings = package::read(&bytes, "xl/workbook.xml")
+            .and_then(|workbook| parts::unsupported_settings(&workbook))
+            .map_err(workbook_error)?;
         let mut model = CoreModel::from_workbook(file.clone(), language(&language_id)?)
             .map_err(workbook_error)?;
         model.evaluate();
         Ok(XlsxPatch {
+            trust: Trust::new(&file, &model, lost),
+            unsupported_settings,
             model: Model::new(model),
             bytes,
             parts: worksheets.into_iter().map(|(_, part)| part).collect(),
@@ -245,7 +265,7 @@ impl XlsxPatch {
 
     pub fn check(&self) -> Result<Vec<String>, Error> {
         let plan = self.plan().map_err(workbook_error)?;
-        Ok(plan.refusals)
+        Ok(plan.refusals.into_iter().chain(plan.warnings).collect())
     }
 
     pub fn to_xlsx_bytes(ruby: &Ruby, rb_self: &Self) -> Result<RString, Error> {
@@ -339,7 +359,7 @@ impl XlsxPatch {
                 .cell(row, column)
                 .is_some_and(|cell| cell.get_formula().is_some());
             if ambiguous || replaces || value != results::value(&self.file, at) {
-                let style = self.file.worksheets[sheet].get_style(row, column);
+                let style = Some(self.file.worksheets[sheet].get_style(row, column));
                 let write = Write { value, style };
                 writes
                     .entry(sheet)
@@ -357,6 +377,21 @@ impl XlsxPatch {
                 cells.map(move |(&(row, column), w)| ((sheet, row, column), w.value.clone()))
             })
             .collect();
+
+        let (results, warnings) = match self.unsupported_settings[..] {
+            [] => results::changed(&self.file, now, &self.trust, |at| self.name(at)),
+            ref settings => {
+                let settings = settings.join(" and ");
+                let warning = format!("formula results not written: the workbook uses {settings}");
+                (Vec::new(), vec![warning])
+            }
+        };
+        plan.warnings = warnings;
+        for ((sheet, row, column), value) in results {
+            let sheet = writes.entry(sheet).or_default();
+            let write = Write { value, style: None };
+            sheet.entry((row, column)).or_insert(write);
+        }
 
         let mut locked: HashMap<usize, Vec<bool>> = HashMap::new();
         for (sheet, writes) in writes {

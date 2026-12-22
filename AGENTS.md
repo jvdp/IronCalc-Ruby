@@ -98,7 +98,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `error.rs` — `IronCalc::Error` exception (`Lazy<ExceptionClass>`), via `workbook_error`.
   - `gvl.rs` — `call_without_gvl`, which the load functions run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
   - `package.rs` — reading an xlsx package (its zip, workbook and rels) for `inspect_xlsx` and `XlsxPatch`.
-  - `xlsx_patch/` — `IronCalc::XlsxPatch`: `mod.rs` the class (a `Model` it delegates to, the workbook as imported, and the touched cells), `parts.rs` the zip, workbook and styles, `sheet.rs` the worksheet rewritten in one pass, `results.rs` the value of a cell.
+  - `xlsx_patch/` — `IronCalc::XlsxPatch`: `mod.rs` the class (a `Model` it delegates to, the workbook as imported, and the touched cells), `parts.rs` the zip, workbook and styles, `sheet.rs` the worksheet rewritten in one pass, `results.rs` the formula results to write back, `trust.rs` which of them can be trusted.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.
