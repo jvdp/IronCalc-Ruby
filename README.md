@@ -178,6 +178,28 @@ workbooks can load in parallel.
 Requiring the gem saves and loads a tiny workbook to set up the engine, so that
 a process forked while another thread is loading can load workbooks too.
 
+### Saving value changes into the original file
+
+`to_xlsx_bytes` writes only what IronCalc models, so pictures, charts, data
+validation and protection in a workbook you didn't make are lost.
+`IronCalc::XlsxPatch` saves value changes into the original file instead,
+copying everything else as it is:
+
+```ruby
+patch = IronCalc::XlsxPatch.new(File.binread("in.xlsx"), "en", "UTC", "en")
+patch.update_cell_with_number(0, 3, 2, 250)
+patch.update_cell_with_text(0, 3, 1, "low")
+patch.check
+File.binwrite("out.xlsx", patch.to_xlsx_bytes)
+```
+
+It offers the value setters (`update_cell_with_number`, `_text`, `_bool`,
+`range_clear_contents`) and the readers, and refuses to save a change it can't
+keep, such as one to a formula cell:
+`check` lists the reasons, and `to_xlsx_bytes` raises
+`IronCalc::XlsxPatch::Refused`. Formula results stay as the file has them, and
+the workbook is marked to be recalculated when it is opened.
+
 ### Utilities
 
 ```ruby

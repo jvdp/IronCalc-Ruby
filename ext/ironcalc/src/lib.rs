@@ -17,13 +17,15 @@ mod gvl;
 mod model;
 mod package;
 mod user_model;
+mod xlsx_patch;
 
 use error::{workbook_error, IRONCALC_ERROR};
 use gvl::call_without_gvl;
 use model::{to_ruby, Model};
 use user_model::UserModel;
+use xlsx_patch::{XlsxPatch, REFUSED};
 
-fn language(language_id: &str) -> Result<&'static str, Error> {
+pub(crate) fn language(language_id: &str) -> Result<&'static str, Error> {
     get_language(language_id)
         .map(|language| language.code.as_str())
         .map_err(workbook_error)
@@ -400,6 +402,21 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
         merge_cells/1, merge_cells_across/1, merge_cells_center/1, merge_cells_down/1,
         unmerge_cells/1, get_merged_cells/1,
     ]);
+    // Value changes saved into the original xlsx: IronCalc::XlsxPatch
+    let patch_class = module.define_class("XlsxPatch", ruby.class_object())?;
+    Lazy::force(&REFUSED, ruby);
+    patch_class.define_singleton_method("new", function!(XlsxPatch::new, 4))?;
+    define_methods!(patch_class, XlsxPatch, [
+        update_cell_with_number/4, update_cell_with_text/4, update_cell_with_bool/4,
+        range_clear_contents/1, evaluate/0,
+    ]);
+    define_methods!(patch_class, XlsxPatch, [
+        get_worksheets_properties/0, get_sheet_dimensions/1, get_all_cells/0,
+        get_cell_value_by_index/3, get_cell_type/3, get_cell_formula/3,
+        get_formatted_cell_value/3, get_style_for_cell/3, get_defined_name_list/0,
+        get_frozen_rows_count/1, get_frozen_columns_count/1,
+    ]);
+    define_methods!(patch_class, XlsxPatch, [check/0, to_xlsx_bytes/0]);
 
     Ok(())
 }

@@ -61,6 +61,7 @@ bundle exec ruby -Itest test/surface_test.rb -n test_NAME
 - `defined_names_test.rb` — defined names on both APIs, including xlsx and icalc round-trips and undo coverage.
 - `load_threads_test.rb` — other threads during a load, loads at the same time, and interrupted loads.
 - `inspect_xlsx_test.rb` — `inspect_xlsx` on synthetic workbooks from `xlsx_builder.rb`.
+- `xlsx_patch_test.rb` — `XlsxPatch` on a synthetic workbook that `xlsx_builder.rb` builds and zips in memory, on the engine's own export, and on every `calc_tests` fixture. Never on third-party workbooks. Prints its timings.
 - `utils_test.rb` — the module-level utility functions.
 - `calc_tests_test.rb` — formula-evaluation regression guard: one test per `calc_tests/**/*.xlsx` fixture, loaded once unevaluated (Excel's cached values) vs once evaluated (IronCalc's recompute), compared cell-by-cell with the engine's relative epsilon (and per-file `METADATA!A1` epsilon/locale overrides, read as cell *content* — the formatted value shows `#VALUE!`). This re-validates the *engine* through the binding on every dependency bump.
 
@@ -96,7 +97,8 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `user_model.rs` — `IronCalc::UserModel`, the user API.
   - `error.rs` — `IronCalc::Error` exception (`Lazy<ExceptionClass>`), via `workbook_error`.
   - `gvl.rs` — `call_without_gvl`, which the load functions run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
-  - `package.rs` — reading an xlsx package (its zip, workbook and rels) for `inspect_xlsx`.
+  - `package.rs` — reading an xlsx package (its zip, workbook and rels) for `inspect_xlsx` and `XlsxPatch`.
+  - `xlsx_patch/` — `IronCalc::XlsxPatch`: `mod.rs` the class (a `Model` it delegates to, the workbook as imported, and the touched cells), `parts.rs` the zip, workbook and styles, `sheet.rs` the worksheet rewritten in one pass, `results.rs` the value of a cell.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.
@@ -117,6 +119,10 @@ The engine exposes two surfaces and the split matters:
 Styling differs between the two: `Model` reads and writes a whole style (`get_style_for_cell` / `set_cell_style`); the engine's `UserModel` reads one with `get_cell_style` but has **no whole-Style setter**: it styles per property through `update_range_style`, whose style paths (`font.b`, `font.size`, `fill.color`, `num_fmt`, `alignment.*`, …) cover only part of the style Hash and don't all match its keys (`font.size` vs `sz`), so a style read from `get_cell_style` can't be written back.
 
 When adding a method, prefer adding it to **both** classes unless the engine only has it on one.
+
+### `XlsxPatch`: values only
+
+`XlsxPatch` writes changed `<c>` elements into the original package instead of exporting it. It saves cell values (number, text, boolean, blank) and nothing else, so it exposes only the engine methods inside that line, under their engine names: adding `set_user_input`, a formula, style, row, sheet or name method to it moves the line, which is the maintainer's call. A written cell keeps its file style index, whatever style the engine gives it.
 
 ### Idiomatic-Ruby divergences (keep these consistent)
 

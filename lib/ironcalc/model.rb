@@ -58,6 +58,22 @@ module IronCalc
     end
   end
 
+  class XlsxPatch
+    # Same as `get_defined_name_list`: defined names as an Array of Hashes with
+    # Symbol keys.
+    #
+    # @return [Array<Hash>]
+    def defined_names
+      get_defined_name_list
+    end
+
+    # Raised by {XlsxPatch#to_xlsx_bytes} when the changes can't be saved.
+    class Refused < Error
+      # @return [Array<String>] every reason, as {XlsxPatch#check} lists them
+      attr_reader :reasons
+    end
+  end
+
   Model.prepend(DefinedNames)
   UserModel.prepend(DefinedNames)
   UserModel.prepend(Batch)

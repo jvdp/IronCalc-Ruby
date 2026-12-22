@@ -1,7 +1,7 @@
 require "zlib"
 
-# Builds a small synthetic xlsx in memory for the inspect_xlsx tests: two
-# worksheets, shared strings, formulas with cached values and a
+# Builds a small synthetic xlsx in memory for the inspect_xlsx and XlsxPatch
+# tests: two worksheets, shared strings, formulas with cached values and a
 # calcChain, a list validation, an autofilter, a picture (drawing and PNG),
 # sheet protection with unlocked inputs, workbook protection, a date column, a
 # column style, a defined name, a merged range and an array formula.

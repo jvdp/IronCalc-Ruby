@@ -1097,4 +1097,147 @@ module IronCalc
     def __yard_anchor__
     end
   end
+
+  # Saves value changes into the original xlsx instead of exporting the
+  # workbook, so everything the engine doesn't model (pictures, charts, data
+  # validation, protection, ...) is kept as it is.
+  #
+  # It saves *values only*: a number, text, a boolean or a blank. Formulas,
+  # styles, rows and sheets stay as the file has them, and the class offers
+  # only the operations inside that line. A written cell keeps the style index
+  # it has in the file; a new cell takes the row's style, then the column's.
+  # Text is written as an inline string, so +sharedStrings.xml+ is untouched.
+  #
+  # Formula results stay as the file has them, and the workbook is marked
+  # +fullCalcOnLoad+, so that Excel recalculates them when it opens the file.
+  #
+  #   patch = IronCalc::XlsxPatch.new(bytes, "en", "UTC", "en")
+  #   patch.update_cell_with_number(0, 3, 2, 250)
+  #   patch.check # => []
+  #   File.binwrite("out.xlsx", patch.to_xlsx_bytes)
+  class XlsxPatch
+    # @!method new(bytes, locale, tz, language_id)
+    #   @!scope class
+    #   Loads the bytes of an xlsx file and evaluates it, so reads return the
+    #   engine's results, not the cached values.
+    #   @param bytes [String] binary xlsx bytes
+    #   @param locale [String]
+    #   @param tz [String]
+    #   @param language_id [String]
+    #   @return [IronCalc::XlsxPatch]
+    #   @raise [IronCalc::Error] if the engine can't load the file, or the
+    #     package can't be patched at all: not a zip, encrypted
+
+    # @!method update_cell_with_number(sheet, row, column, value)
+    #   Sets a number. Written as the shortest +<v>+ that reads back the same.
+    #   @param value [Float]
+    #   @return [void]
+    #   @raise [IronCalc::Error] for NaN, Infinity, or a cell outside the sheets
+
+    # @!method update_cell_with_text(sheet, row, column, value)
+    #   Sets text without parsing it, so +"123"+ stays text. The engine gives
+    #   such text a quote-prefix style in the model; the file keeps the cell's
+    #   own style.
+    #   @param value [String]
+    #   @return [void]
+    #   @raise [IronCalc::Error]
+
+    # @!method update_cell_with_bool(sheet, row, column, value)
+    #   Sets a boolean.
+    #   @param value [Boolean]
+    #   @return [void]
+    #   @raise [IronCalc::Error]
+
+    # @!method range_clear_contents(range)
+    #   Clears the values of a range, keeping each cell's style.
+    #   @param range [Hash] the engine's +Area+: +{sheet:, row:, column:, width:,
+    #     height:}+
+    #   @return [void]
+    #   @raise [IronCalc::Error]
+
+    # @!method evaluate
+    #   Recalculates the workbook, so reads return results that include the
+    #   changes. {#check} and {#to_xlsx_bytes} evaluate when needed.
+    #   @return [void]
+
+    # @!method get_worksheets_properties
+    #   As {Model#get_worksheets_properties}.
+    #   @return [Array<Hash>]
+
+    # @!method get_sheet_dimensions(sheet)
+    #   As {Model#get_sheet_dimensions}.
+    #   @param sheet [Integer]
+    #   @return [Array(Integer, Integer, Integer, Integer)]
+    #   @raise [IronCalc::Error]
+
+    # @!method get_all_cells
+    #   As {Model#get_all_cells}.
+    #   @return [Array<Hash>]
+
+    # @!method get_cell_value_by_index(sheet, row, column)
+    #   As {Model#get_cell_value_by_index}.
+    #   @return [nil, String, Float, Boolean]
+    #   @raise [IronCalc::Error]
+
+    # @!method get_cell_type(sheet, row, column)
+    #   As {Model#get_cell_type}.
+    #   @return [Symbol]
+    #   @raise [IronCalc::Error]
+
+    # @!method get_cell_formula(sheet, row, column)
+    #   As {Model#get_cell_formula}.
+    #   @return [String, nil]
+    #   @raise [IronCalc::Error]
+
+    # @!method get_formatted_cell_value(sheet, row, column)
+    #   As {Model#get_formatted_cell_value}.
+    #   @return [String]
+    #   @raise [IronCalc::Error]
+
+    # @!method get_style_for_cell(sheet, row, column)
+    #   As {Model#get_style_for_cell}; its +num_fmt+ tells dates apart.
+    #   @return [Hash]
+    #   @raise [IronCalc::Error]
+
+    # @!method get_defined_name_list
+    #   As {Model#get_defined_name_list}.
+    #   @return [Array<Hash>]
+
+    # @!method get_frozen_rows_count(sheet)
+    #   As {Model#get_frozen_rows_count}.
+    #   @param sheet [Integer]
+    #   @return [Integer]
+    #   @raise [IronCalc::Error]
+
+    # @!method get_frozen_columns_count(sheet)
+    #   As {Model#get_frozen_columns_count}.
+    #   @param sheet [Integer]
+    #   @return [Integer]
+    #   @raise [IronCalc::Error]
+
+    # @!method check
+    #   Every reason the current changes can't be saved, e.g.
+    #   +"Sheet1!C2 holds a formula"+.
+    #   @return [Array<String>] empty when everything can be saved
+
+    # @!method to_xlsx_bytes
+    #   The original package with the changed cells written in. The content of
+    #   every other zip entry is copied as it is. In the changed sheets only the
+    #   changed +<c>+ elements differ, and the optional +<dimension>+ of the
+    #   sheet and +spans+ of the written rows are left out. Unchanged when
+    #   nothing changed.
+    #
+    #   Writing a cell's current value back is no change, except over a formula,
+    #   and except 0 and +false+, which the engine also reads from some cells
+    #   without one. Replacing a
+    #   shared-string cell leaves the +<sst count>+ hint one too high.
+    #   @return [String] binary xlsx bytes
+    #   @raise [IronCalc::XlsxPatch::Refused] with every reason {#check} lists
+    #     that stops the save
+
+    # Anchors the @!method stubs above — see {Model}.
+    # @!visibility private
+    def __yard_anchor__
+    end
+  end
 end

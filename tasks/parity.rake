@@ -16,17 +16,20 @@ module Parity
   ROOT = File.expand_path("..", __dir__)
   RUSTDOC_TARGET = File.join(ROOT, "tmp", "parity", "rustdoc")
   CLASSES = %w[Model UserModel].freeze
+  # The restricted model. It omits engine methods by design, so it isn't in the
+  # engine-gap report; its natives must still be engine `Model` methods.
+  PATCH = "XlsxPatch".freeze
 
   # Native methods with no engine method of the same name on either class: the
   # xlsx/icalc writers live in the export crate and `get_sheet_dimensions` reads
-  # a worksheet. Methods implemented in Ruby are helpers by definition and need
-  # no entry.
+  # a worksheet; `check` lists why XlsxPatch can't save. Methods implemented in
+  # Ruby are helpers by definition and need no entry.
   NATIVE_EXTRAS = %w[
-    save_to_xlsx to_xlsx_bytes save_to_icalc get_sheet_dimensions
+    save_to_xlsx to_xlsx_bytes save_to_icalc get_sheet_dimensions check
   ].freeze
 
   # Ruby modules prepended to each class; their methods are helpers.
-  PREPENDED = {"Model" => %w[DefinedNames], "UserModel" => %w[DefinedNames Batch]}.freeze
+  PREPENDED = {"Model" => %w[DefinedNames], "UserModel" => %w[DefinedNames Batch], "XlsxPatch" => []}.freeze
 
   # Engine methods we intentionally do not expose. Keyed per class where the
   # reason is specific to one.
@@ -111,6 +114,7 @@ module Parity
     puts JSON.generate(
       "Model" => surface(IronCalc::Model),
       "UserModel" => surface(IronCalc::UserModel),
+      "XlsxPatch" => surface(IronCalc::XlsxPatch),
       "module" => IronCalc.singleton_methods(false).map(&:to_s).sort.uniq,
     )
   RUBY
@@ -220,7 +224,7 @@ module Parity
   # or that the engine has after all.
   def stale_entries(engine, ruby)
     all_engine = engine.values_at(*CLASSES).flat_map(&:keys)
-    exposed = ruby.values_at(*CLASSES).flat_map { |data| data["all"] }
+    exposed = ruby.values_at(*CLASSES, PATCH).flat_map { |data| data["all"] }
     omitted = ENGINE_OMIT_SHARED + ENGINE_OMIT.values.flatten + ENGINE_DEFERRED
     (omitted - all_engine) + (omitted & exposed) + (NATIVE_EXTRAS - exposed) + (NATIVE_EXTRAS & all_engine)
   end
@@ -313,6 +317,11 @@ task :parity do
       gap.call("#{name}: native, but no engine method has this name", invented)
       gap.call("#{name}: signature differs from the engine's", drift)
     end
+    invented = Parity.invented_names(ruby[Parity::PATCH], "Model" => engine["Model"], "UserModel" => {})
+    drift = Parity.signature_drift(ruby[Parity::PATCH]["params"], engine["Model"], {})
+    drift_total += invented.size + drift.size
+    gap.call("#{Parity::PATCH}: native, but not an engine Model method", invented)
+    gap.call("#{Parity::PATCH}: signature differs from the engine's", drift)
     puts "  ✓ every native method has an engine name and the engine's parameters" if drift_total.zero?
   else
     engine_skipped = true
@@ -322,7 +331,7 @@ task :parity do
 
   # --- 2. Documentation (native methods are invisible to YARD) ---------------
   section.call("Documentation (expect every method documented, arities matching)")
-  Parity::CLASSES.each do |name|
+  (Parity::CLASSES + [Parity::PATCH]).each do |name|
     mismatched, undocumented, stale = Parity.doc_gap(name, ruby[name])
     gap.call("#{name}: documented arity disagrees with the method", mismatched)
     gap.call("#{name}: defined but not documented", undocumented)
