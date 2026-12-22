@@ -43,7 +43,11 @@ pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
     let files = files(&mut archive).map_err(|e| format!("not a readable zip: {e}"))?;
     let (sheets, unreadable) = match worksheets(&mut archive, &files) {
         Ok(sheets) => (sheets, None),
-        Err(problem) => (Vec::new(), Some(problem)),
+        // It can quote names from the file.
+        Err(problem) => (
+            Vec::new(),
+            Some(problem.chars().take(MAX_MESSAGE).collect()),
+        ),
     };
     let problem = |applies: bool, problem: &str| applies.then(|| problem.to_string());
     let problems = [
@@ -57,11 +61,7 @@ pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
     Ok(Inspection {
         files,
         sheets,
-        problems: problems
-            .into_iter()
-            .flatten()
-            .map(|p| p.chars().take(MAX_MESSAGE).collect())
-            .collect(),
+        problems: problems.into_iter().flatten().collect(),
     })
 }
 
