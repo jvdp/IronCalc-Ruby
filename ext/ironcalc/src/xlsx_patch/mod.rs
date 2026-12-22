@@ -5,8 +5,8 @@ use magnus::value::{Lazy, ReprValue};
 use magnus::{prelude::*, Error, ExceptionClass, RArray, RString, Ruby, Value};
 
 use xlsx::base::expressions::types::Area;
-use xlsx::base::expressions::utils::quote_name;
-use xlsx::base::types::Workbook;
+use xlsx::base::expressions::utils::{parse_reference_a1, quote_name};
+use xlsx::base::types::{Cell, Workbook};
 use xlsx::base::Model as CoreModel;
 use xlsx::import;
 
@@ -47,6 +47,10 @@ fn refused(reasons: Vec<String>) -> Error {
         return error;
     }
     Error::from(exception)
+}
+
+fn is_spill(cell: &Cell) -> bool {
+    matches!(cell, Cell::SpillCell { .. })
 }
 
 #[magnus::wrap(class = "IronCalc::XlsxPatch", free_immediately, size)]
@@ -262,12 +266,45 @@ impl XlsxPatch {
     }
 
     /// Why the new value of a cell can't be saved.
-    fn refusals(&self, (sheet, row, column): At) -> Vec<&'static str> {
-        let cell = self.file.worksheets[sheet].cell(row, column);
-        match cell.is_some_and(|cell| cell.get_formula().is_some()) {
-            true => vec!["holds a formula"],
-            false => Vec::new(),
-        }
+    fn refusals(&self, at: At, now: &CellValue, locked: Option<&Vec<bool>>) -> Vec<&'static str> {
+        let (sheet, row, column) = at;
+        let worksheet = &self.file.worksheets[sheet];
+        let holds_formula = |cell: &Cell| cell.get_formula().is_some();
+        let is_covered = worksheet
+            .merged_cells
+            .iter()
+            .any(|m| m.contains(row, column) && (m.row, m.column) != (row, column));
+        let style = worksheet.get_style(row, column) as usize;
+        let is_header = self.file.tables.values().any(|table| {
+            let corners = table.reference.split(':').map(parse_reference_a1);
+            let corners: Option<Vec<_>> = corners.collect();
+            corners.is_some_and(|c| {
+                let (first, last) = (&c[0], &c[c.len() - 1]);
+                table.sheet_name == worksheet.name
+                    && (first.column..=last.column).contains(&column)
+                    && (first.row..first.row + table.header_row_count as i32).contains(&row)
+            })
+        });
+        let reasons = [
+            (
+                worksheet
+                    .cell(row, column)
+                    .is_some_and(|c| holds_formula(&c)),
+                "holds a formula",
+            ),
+            (
+                locked.is_some_and(|l| l.get(style).copied().unwrap_or(true)),
+                "is locked on a protected sheet",
+            ),
+            (is_covered, "is inside a merged range"),
+            (is_header, "is a table's column header"),
+            (
+                results::is_too_long(now),
+                "would hold text longer than 32,767 characters",
+            ),
+        ];
+        let applying = reasons.into_iter().filter(|(applies, _)| *applies);
+        applying.map(|(_, reason)| reason).collect()
     }
 
     /// The parts the changes replace, and the reasons they can't be saved.
@@ -281,6 +318,18 @@ impl XlsxPatch {
         let mut writes: BTreeMap<usize, BTreeMap<_, Write>> = BTreeMap::new();
         for &at in self.touched.borrow().iter() {
             let (sheet, row, column) = at;
+            // Evaluating spills an array formula over the cell again.
+            let spills = |workbook: &Workbook| {
+                let cell = workbook.worksheets[sheet].cell(row, column);
+                cell.is_some_and(|cell| is_spill(&cell))
+            };
+            if spills(&self.file) || spills(now) {
+                plan.refusals.push(format!(
+                    "{} is inside an array formula's range",
+                    self.name(at)
+                ));
+                continue;
+            }
             let value = value(now, at);
             // The engine also reads 0 from a typed cell without a value, and
             // false from `true`.
@@ -301,19 +350,24 @@ impl XlsxPatch {
         if writes.is_empty() {
             return Ok(plan);
         }
-        let edited: Vec<At> = writes
+        let edited: Vec<(At, CellValue)> = writes
             .iter()
             .flat_map(|(&sheet, writes)| {
-                let cells = writes.keys();
-                cells.map(move |&(row, column)| (sheet, row, column))
+                let cells = writes.iter();
+                cells.map(move |(&(row, column), w)| ((sheet, row, column), w.value.clone()))
             })
             .collect();
 
+        let mut locked: HashMap<usize, Vec<bool>> = HashMap::new();
         for (sheet, writes) in writes {
             let part = &self.parts[sheet];
             let patched = sheet::patch(&package::read(&self.bytes, part)?, writes);
-            match patched.and_then(|p| parts::check_xml(&p).map(|()| p)) {
-                Ok(patched) => {
+            match patched.and_then(|p| parts::check_xml(&p.0).map(|()| p)) {
+                Ok((patched, protected)) => {
+                    if protected {
+                        let styles = package::read(&self.bytes, "xl/styles.xml")?;
+                        locked.insert(sheet, parts::locked_styles(&styles)?);
+                    }
                     plan.parts.insert(part.clone(), patched);
                 }
                 Err(problem) => {
@@ -323,9 +377,9 @@ impl XlsxPatch {
                 }
             }
         }
-        for &at in &edited {
-            for reason in self.refusals(at) {
-                plan.refusals.push(format!("{} {reason}", self.name(at)));
+        for (at, value) in &edited {
+            for reason in self.refusals(*at, value, locked.get(&at.0)) {
+                plan.refusals.push(format!("{} {reason}", self.name(*at)));
             }
         }
         let workbook = package::read(&self.bytes, "xl/workbook.xml")?;

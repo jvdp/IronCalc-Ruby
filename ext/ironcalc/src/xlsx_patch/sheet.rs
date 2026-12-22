@@ -5,7 +5,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use super::parts::without;
+use super::parts::{is_true, without};
 use super::results::Value;
 use crate::package::attribute;
 
@@ -107,13 +107,18 @@ struct OpenCell {
     write: Write,
 }
 
-/// The part with the writes made. Besides the written cells, the part loses the
-/// optional `<dimension>` and the `spans` of the rows written to.
-pub(crate) fn patch(part: &[u8], mut writes: BTreeMap<Position, Write>) -> Result<Vec<u8>, String> {
+/// The part with the writes made, and whether the sheet is protected. Besides
+/// the written cells, the part loses the optional `<dimension>` and the `spans`
+/// of the rows written to.
+pub(crate) fn patch(
+    part: &[u8],
+    mut writes: BTreeMap<Position, Write>,
+) -> Result<(Vec<u8>, bool), String> {
     let mut reader = Reader::from_reader(part);
     let mut out = Vec::with_capacity(part.len() + 1024);
     let mut at = (0, 0);
     let mut open: Option<OpenCell> = None;
+    let mut protected = false;
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|e| e.to_string())?;
@@ -138,6 +143,7 @@ pub(crate) fn patch(part: &[u8], mut writes: BTreeMap<Position, Write>) -> Resul
             Event::Eof => break,
             Event::Start(e) | Event::Empty(e) => match e.name().0 {
                 "dimension" => continue,
+                "sheetProtection" => protected = is_true(e, "sheet"),
                 "sheetData" if empty => {
                     out.extend(b"<sheetData>");
                     out.extend(new_cells(&mut writes, (i32::MAX, 0), 0).bytes());
@@ -168,6 +174,11 @@ pub(crate) fn patch(part: &[u8], mut writes: BTreeMap<Position, Write>) -> Resul
                     at = position;
                     out.extend(new_cells(&mut writes, position, position.0).bytes());
                     if let Some(write) = writes.remove(&position) {
+                        let has_metadata = ["cm", "vm"].iter().any(|a| attribute(e, a).is_some());
+                        if has_metadata {
+                            let name = cell_name(position);
+                            return Err(format!("{name} carries cell metadata (cm/vm)"));
+                        }
                         // Value metadata belongs to the result it was written with.
                         let tag = without(e, &["t", "vm"]);
                         match empty {
@@ -196,7 +207,7 @@ pub(crate) fn patch(part: &[u8], mut writes: BTreeMap<Position, Write>) -> Resul
         out.extend(&part[start..end]);
     }
     match writes.is_empty() {
-        true => Ok(out),
+        true => Ok((out, protected)),
         false => Err("its cells can't be found".to_string()),
     }
 }

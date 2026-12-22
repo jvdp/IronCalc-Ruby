@@ -6,7 +6,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::package::attribute;
+use crate::package::{attribute, elements};
 
 /// Why a rewritten part can't be saved: XML that doesn't parse, or an encoding
 /// other than the UTF-8 it is written in.
@@ -132,4 +132,26 @@ pub(crate) fn without(element: &BytesStart, dropped: &[&str]) -> BytesStart<'sta
         }
     }
     tag
+}
+
+/// Whether each `cellXfs` entry locks its cells, which is the default.
+pub(crate) fn locked_styles(styles: &[u8]) -> Result<Vec<bool>, String> {
+    let mut locked = Vec::new();
+    for element in elements(
+        styles,
+        &["cellXfs", "xf", "protection", "cellStyles", "dxfs"],
+    )? {
+        match element.local_name().as_ref() {
+            "cellXfs" => locked.clear(),
+            "xf" => locked.push(true),
+            "protection" => {
+                let value = attribute(&element, "locked");
+                if let Some(last) = locked.last_mut() {
+                    *last = !value.is_some_and(|v| v == "0" || v == "false");
+                }
+            }
+            _ => break,
+        }
+    }
+    Ok(locked)
 }

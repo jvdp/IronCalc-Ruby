@@ -195,7 +195,7 @@ File.binwrite("out.xlsx", patch.to_xlsx_bytes)
 
 It offers the value setters (`update_cell_with_number`, `_text`, `_bool`,
 `range_clear_contents`) and the readers, and refuses to save a change it can't
-keep, such as one to a formula cell:
+keep, such as one to a formula cell or a locked cell on a protected sheet:
 `check` lists the reasons, and `to_xlsx_bytes` raises
 `IronCalc::XlsxPatch::Refused`. Formula results stay as the file has them, and
 the workbook is marked to be recalculated when it is opened.

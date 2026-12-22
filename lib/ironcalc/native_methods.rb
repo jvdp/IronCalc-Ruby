@@ -1217,7 +1217,11 @@ module IronCalc
 
     # @!method check
     #   Every reason the current changes can't be saved, e.g.
-    #   +"Sheet1!C2 holds a formula"+.
+    #   +"Sheet1!C2 holds a formula"+: a formula cell, a locked cell on a
+    #   protected sheet (a new cell takes the row or column style, so it can be
+    #   locked too), a covered cell of a merged range, a cell inside an array
+    #   formula's range other than its anchor, a table's column header, a cell
+    #   with +cm+/+vm+ metadata, or text over 32,767 characters.
     #   @return [Array<String>] empty when everything can be saved
 
     # @!method to_xlsx_bytes

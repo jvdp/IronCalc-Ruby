@@ -50,6 +50,19 @@ class XlsxPatchTest < Minitest::Test
     XlsxBuilder.input_rows_xml.sub('<c r="D2" s="2"><v>46023</v></c>', '<c r="D2" s="2"><v>46023</v></c>' + extra)
   end
 
+  # Total!A1:B2 as a table, with its sum beside it.
+  def with_table
+    parts = total_with('<c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row>' \
+      '<row r="2"><c r="B2"><v>1</v></c><c r="D2"><f>SUM(T[Qty])</f><v>1</v></c>', after: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>')
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].sub("</Types>",
+      '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>')
+    parts["xl/worksheets/_rels/sheet2.xml.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
+      "<Relationship Id=\"rId1\" Type=\"#{XlsxBuilder::REL}/table\" Target=\"../tables/table1.xml\"/></Relationships>"
+    parts["xl/tables/table1.xml"] = '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:B2">' \
+      '<autoFilter ref="A1:B2"/><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Qty"/></tableColumns></table>'
+    parts
+  end
+
   # --- Reading ---------------------------------------------------------------
 
   def test_reads_like_a_model
@@ -207,11 +220,52 @@ class XlsxPatchTest < Minitest::Test
     assert_equal ["Total!A1 holds a formula"], refusals { _1.update_cell_with_number(TOTAL, 1, 1, 10) }, "its own result"
   end
 
+  def test_refuses_a_table_header
+    parts = with_table
+    assert_equal ["Total!B1 is a table's column header"],
+      refusals(XlsxBuilder.zip(parts)) { _1.update_cell_with_text(TOTAL, 1, 2, "Number") }
+    patch = patch_of(XlsxBuilder.zip(parts))
+    patch.update_cell_with_number(TOTAL, 2, 2, 5)
+    patch.update_cell_with_text(TOTAL, 1, 3, "beside it")
+    assert_empty patch.check
+  end
+
+  def test_refuses_locked_cells_on_a_protected_sheet
+    assert_equal ["Input!A1 is locked on a protected sheet"], refusals { _1.update_cell_with_text(INPUT, 1, 1, "x") }
+    assert_equal ["Input!E2 is locked on a protected sheet"], refusals { _1.update_cell_with_number(INPUT, 2, 5, 1) }
+    patch = patch_of(workbook(protection: ""))
+    patch.update_cell_with_text(INPUT, 1, 1, "x")
+    assert_empty patch.check
+  end
+
+  def test_refuses_a_covered_cell_of_a_merged_range
+    assert_equal ["Input!H1 is inside a merged range"], refusals { _1.update_cell_with_number(INPUT, 1, 8, 1) }
+    patch = patch_of
+    patch.update_cell_with_number(INPUT, 1, 7, 6)
+    assert_empty patch.check
+  end
+
   def test_a_write_the_engine_refuses_leaves_no_change
     patch = patch_of
     assert_raises(IronCalc::Error) { patch.range_clear_contents({sheet: TOTAL, row: 3, column: 3, width: 1, height: 1}) }
     assert_empty patch.check
     assert_equal workbook, patch.to_xlsx_bytes
+  end
+
+  def test_refuses_a_cell_inside_an_array_formula
+    assert_includes refusals { _1.update_cell_with_number(TOTAL, 3, 3, 1) },
+      "Total!C3 is inside an array formula's range"
+  end
+
+  def test_refuses_cell_metadata
+    rows = XlsxBuilder.input_rows_xml.sub('<c r="B5" s="1"/>', '<c r="B5" s="1" vm="1"><v>0</v></c>')
+    assert_equal ["Input can't be patched: B5 carries cell metadata (cm/vm)"],
+      refusals(workbook(input_rows: rows)) { _1.update_cell_with_number(INPUT, 5, 2, 4) }
+  end
+
+  def test_refuses_text_xlsx_cannot_hold
+    assert_equal ["Input!A3 would hold text longer than 32,767 characters"],
+      refusals { _1.update_cell_with_text(INPUT, 3, 1, "x" * 32_768) }
   end
 
   def test_refuses_sheets_it_cannot_splice_into
@@ -225,6 +279,15 @@ class XlsxPatchTest < Minitest::Test
       reasons = refusals(XlsxBuilder.zip(XlsxBuilder.parts.merge(SHEET2 => xml))) { _1.update_cell_with_number(TOTAL, 8, 1, 1) }
       assert_includes reasons, "Total can't be patched: #{problem}"
     end
+  end
+
+  def test_lists_every_reason
+    reasons = refusals do |patch|
+      patch.update_cell_with_number(INPUT, 2, 3, 1)
+      patch.update_cell_with_text(INPUT, 1, 1, "x")
+    end
+    assert_equal ["Input!A1 is locked on a protected sheet", "Input!C2 holds a formula",
+      "Input!C2 is locked on a protected sheet"], reasons
   end
 
   # --- XML that is valid but unusual -------------------------------------------
@@ -268,6 +331,13 @@ class XlsxPatchTest < Minitest::Test
   # The zip declares an inflated size of 2^62, which must not be allocated.
   def test_a_declared_size_is_not_believed
     assert_instance_of IronCalc::XlsxPatch, patch_of(XlsxBuilder.with_huge_rels(workbook))
+  end
+
+  # Total!<sheetData> with these cells in row 1.
+  def total_with(*cells, after: "", **options)
+    parts = XlsxBuilder.parts(**options)
+    parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData><row r=\"1\">#{cells.join}</row></sheetData>#{after}")
+    parts
   end
 
   # --- Package -------------------------------------------------------------------
@@ -351,8 +421,9 @@ class XlsxPatchTest < Minitest::Test
         value.is_a?(String) ? patch.update_cell_with_text(*at, new_value) : patch.update_cell_with_number(*at, new_value)
         [patch, at, new_value, patch.check]
       end
-      edit = edits.first
-      skip "#{name}: no value cell" unless edit
+      # The first value cell outside an array formula's range.
+      edit = edits.find { |*, refusals| refusals.none? { _1.include?("inside an array formula's range") } }
+      skip "#{name}: no value cell outside an array formula" unless edit
       patch, at, new_value, refusals = edit
       assert_empty refusals
       out = patch.to_xlsx_bytes
