@@ -1,9 +1,16 @@
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use serde::Serialize;
 use zip::ZipArchive;
+
+const WORKBOOK: &str = "xl/workbook.xml";
+const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
+
+/// The most `inspect` unpacks of each of these two parts.
+const MAX_INSPECTED: u64 = 32 << 20;
 
 #[derive(Serialize)]
 struct Entry {
@@ -27,7 +34,7 @@ pub(crate) struct Inspection {
 }
 
 pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
-    let mut problems = problems(package)?;
+    let problems = problems(package)?;
     let mut archive = ZipArchive::new(Cursor::new(package)).map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
     for index in 0..archive.len() {
@@ -38,9 +45,16 @@ pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
             compressed_size: file.compressed_size(),
         });
     }
+    // Reading an entry fails when it turns out larger than it declares.
+    let is_read = |e: &&Entry| [WORKBOOK, WORKBOOK_RELS].contains(&e.name.as_str());
+    if let Some(entry) = entries
+        .iter()
+        .filter(is_read)
+        .find(|e| e.size > MAX_INSPECTED)
+    {
+        return Err(format!("{} is larger than 32 MB", entry.name));
+    }
     let sheets = worksheets(package)?;
-    let settings = unsupported_settings(package)?;
-    problems.extend(settings.iter().map(|s| format!("the workbook uses {s}")));
     Ok(Inspection {
         entries,
         sheets: sheets
@@ -95,10 +109,6 @@ pub(crate) fn attribute(element: &BytesStart, name: &str) -> Option<String> {
     Some(value.into_owned())
 }
 
-pub(crate) fn is_true(element: &BytesStart, name: &str) -> bool {
-    attribute(element, name).is_some_and(|value| value == "1" || value == "true")
-}
-
 /// The start tags with one of these local names, in document order.
 pub(crate) fn elements(xml: &[u8], names: &[&str]) -> Result<Vec<BytesStart<'static>>, String> {
     let mut reader = Reader::from_reader(xml);
@@ -116,12 +126,11 @@ pub(crate) fn elements(xml: &[u8], names: &[&str]) -> Result<Vec<BytesStart<'sta
 
 /// The name and part of each worksheet, in the order the engine loads them.
 pub(crate) fn worksheets(package: &[u8]) -> Result<Vec<(String, String)>, String> {
-    let rels = read(package, "xl/_rels/workbook.xml.rels")?;
-    let rels = elements(&rels, &["Relationship"])?;
-    let sheets = elements(&read(package, "xl/workbook.xml")?, &["sheet"])?;
+    let rels = elements(&read(package, WORKBOOK_RELS)?, &["Relationship"])?;
+    let rels: HashMap<_, _> = rels.iter().map(|rel| (attribute(rel, "Id"), rel)).collect();
+    let sheets = elements(&read(package, WORKBOOK)?, &["sheet"])?;
     let part = |sheet: &BytesStart| {
-        let id = attribute(sheet, "id");
-        let rel = rels.iter().find(|rel| attribute(rel, "Id") == id)?;
+        let rel = rels.get(&attribute(sheet, "id"))?;
         let target = attribute(rel, "Target")?;
         let part = match target.strip_prefix('/') {
             Some(absolute) => absolute.to_string(),
@@ -131,28 +140,4 @@ pub(crate) fn worksheets(package: &[u8]) -> Result<Vec<(String, String)>, String
         is_worksheet.then_some((attribute(sheet, "name")?, part))
     };
     Ok(sheets.iter().filter_map(part).collect())
-}
-
-/// The settings that make Excel calculate differently from IronCalc, which
-/// ignores them.
-pub(crate) fn unsupported_settings(package: &[u8]) -> Result<Vec<&'static str>, String> {
-    let workbook = read(package, "xl/workbook.xml")?;
-    let settings = elements(&workbook, &["workbookPr", "calcPr"])?;
-    let full_precision = |e: &BytesStart| attribute(e, "fullPrecision");
-    let rounds = |value: String| value == "0" || value == "false";
-    let found = [
-        (
-            settings.iter().any(|e| is_true(e, "date1904")),
-            "1904 dates",
-        ),
-        (
-            settings.iter().filter_map(full_precision).any(rounds),
-            "precision as displayed",
-        ),
-    ];
-    Ok(found
-        .into_iter()
-        .filter(|(uses, _)| *uses)
-        .map(|(_, s)| s)
-        .collect())
 }
