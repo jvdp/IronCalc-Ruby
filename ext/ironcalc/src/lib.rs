@@ -16,8 +16,8 @@ use xlsx::import;
 mod error;
 mod gvl;
 mod model;
-mod package;
 mod user_model;
+mod xlsx_package;
 
 use error::{workbook_error, IRONCALC_ERROR};
 use gvl::call_without_gvl;
@@ -222,7 +222,7 @@ fn all_timezones() -> Vec<String> {
 }
 
 fn inspect_xlsx(bytes: Bytes) -> Result<magnus::Value, Error> {
-    let inspection = package::inspect(&bytes).map_err(workbook_error)?;
+    let inspection = xlsx_package::inspect(&bytes).map_err(workbook_error)?;
     to_ruby(&inspection)
 }
 
