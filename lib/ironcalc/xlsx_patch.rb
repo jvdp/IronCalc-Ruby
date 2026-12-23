@@ -9,7 +9,11 @@ module IronCalc
   #   patch.get_cell_value_by_index(0, 10, 2)
   #   File.binwrite("out.xlsx", patch.to_xlsx_bytes)
   #
-  # The methods it shares with {Model} work the same.
+  # The methods it shares with {Model} work the same, except that it calculates
+  # the workbook when it's made. The file gets the changed values but not the
+  # new results of formulas, as with {IronCalc.write_xlsx_values}.
+  #
+  # A change that {#check} reports can't be undone: start again with a new patch.
   class XlsxPatch
     # @param xlsx_bytes [String] the content of an xlsx file
     # @param locale [String]
@@ -26,30 +30,27 @@ module IronCalc
     # @return [void]
     def update_cell_with_number(sheet, row, column, value)
       @model.update_cell_with_number(sheet, row, column, value)
-      @changes[[sheet, row, column]] = value
-      nil
+      keep(sheet, row, column)
     end
 
     # @return [void]
     def update_cell_with_text(sheet, row, column, value)
       @model.update_cell_with_text(sheet, row, column, value)
-      @changes[[sheet, row, column]] = value
-      nil
+      keep(sheet, row, column)
     end
 
     # @return [void]
     def update_cell_with_bool(sheet, row, column, value)
       @model.update_cell_with_bool(sheet, row, column, value)
-      @changes[[sheet, row, column]] = value
-      nil
+      keep(sheet, row, column)
     end
 
     # @param range [Hash] with +:sheet+, +:row+, +:column+, +:width+ and +:height+
     # @return [void]
     def range_clear_contents(range)
-      filled = filled_cells(**range)
+      filled = filled_cells(range.transform_keys(&:to_sym))
       @model.range_clear_contents(range)
-      filled.each { |cell| @changes[cell] = nil }
+      filled.each { |cell| keep(*cell) }
       nil
     end
 
@@ -106,17 +107,25 @@ module IronCalc
 
     private
 
+    # Keeps the value as the model has it, so that the file gets the same.
+    def keep(sheet, row, column)
+      @changes[[sheet.to_i, row.to_i, column.to_i]] = @model.get_cell_value_by_index(sheet, row, column)
+      nil
+    end
+
     def changed_cells
-      @changes.map { |(sheet, row, column), value| {sheet:, row:, column:, value:} }
+      @changes.to_a.map { |(sheet, row, column), value| {sheet:, row:, column:, value:} }
     end
 
     # Empty cells are left alone, as the range can hold ones that can't be
     # written to, such as those inside a merged range.
-    def filled_cells(sheet:, row:, column:, width:, height:)
-      @model.get_all_cells
-        .map { |cell| cell.values_at(:index, :row, :column) }
-        .select { |index, r, c| index == sheet && (row...row + height).cover?(r) && (column...column + width).cover?(c) }
-        .reject { |cell| @model.is_empty_cell(*cell) }
+    def filled_cells(range)
+      sheet, row, column, width, height = range.values_at(:sheet, :row, :column, :width, :height)
+      _, last_row, _, last_column = get_sheet_dimensions(sheet)
+      rows = row..[row + height - 1, last_row].min
+      columns = column..[column + width - 1, last_column].min
+      cells = [sheet].product([*rows], [*columns])
+      cells.reject { |cell| @model.is_empty_cell(*cell) }
     end
   end
 end

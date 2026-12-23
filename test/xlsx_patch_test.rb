@@ -40,6 +40,24 @@ class XlsxPatchTest < Minitest::Test
     assert_nil model.get_cell_value_by_index(INPUT, 2, 2)
   end
 
+  def test_saves_what_the_model_holds
+    text = +"one"
+    changes = {number: [1.25r, 7, -0.0, 1e300], text: [text, "_x0041_", "caf\xE9".dup.force_encoding("ISO-8859-1")], bool: [nil, 1, "false"]}
+    changes = changes.flat_map { |kind, values| values.map { [kind, _1] } }
+    changes.each.with_index(20) { |(kind, value), row| @patch.public_send(:"update_cell_with_#{kind}", TOTAL, row, 1, value) }
+    text.replace("two")
+    model = saved
+    changes.each_index do |i|
+      cell = [TOTAL, 20 + i, 1]
+      assert_equal @patch.get_cell_value_by_index(*cell), model.get_cell_value_by_index(*cell), changes[i].inspect
+    end
+  end
+
+  def test_saves_to_the_row_the_model_used
+    @patch.update_cell_with_number(INPUT, 3.0, 2.0, 5)
+    assert_equal 5.0, saved.get_cell_value_by_index(INPUT, 3, 2)
+  end
+
   def test_formulas_use_the_changes_after_evaluate
     @patch.update_cell_with_number(INPUT, 2, 2, 1000)
     @patch.evaluate
@@ -57,6 +75,24 @@ class XlsxPatchTest < Minitest::Test
     @patch.update_cell_with_number(INPUT, 1, 7, 6)
     @patch.range_clear_contents(area(INPUT, 1, 7, 2, 1_048_576))
     assert_nil saved.get_cell_value_by_index(INPUT, 1, 7)
+  end
+
+  def test_clears_one_sheet_only
+    @patch.update_cell_with_number(TOTAL, 3, 2, 5)
+    @patch.update_cell_with_number(INPUT, 3, 2, 5)
+    @patch.range_clear_contents(area(TOTAL, 3, 2, 1, 1))
+    assert_equal [nil, 5.0], [TOTAL, INPUT].map { saved.get_cell_value_by_index(_1, 3, 2) }
+  end
+
+  def test_takes_a_range_with_string_keys
+    @patch.range_clear_contents({**area(INPUT, 2, 2, 1, 1), name: "x"}.transform_keys(&:to_s))
+    assert_nil saved.get_cell_value_by_index(INPUT, 2, 2)
+  end
+
+  # C2:C3 is an array formula, which can't be cleared in part.
+  def test_a_failed_clear_is_not_saved
+    assert_raises(IronCalc::Error) { @patch.range_clear_contents(area(TOTAL, 1, 1, 3, 2)) }
+    assert_equal IronCalc.write_xlsx_values(@bytes, []), @patch.to_xlsx_bytes
   end
 
   def test_check_lists_what_can_not_be_saved

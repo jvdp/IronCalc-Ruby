@@ -283,6 +283,7 @@ class WriteXlsxValuesTest < Minitest::Test
     encrypted = workbook
     encrypted.setbyte(encrypted.rindex("PK\x01\x02".b) + 8, 1)
     assert_refuses "xl/media/image1.png is encrypted", encrypted, [INPUT, 3, 2, 1]
+    assert_raises(IronCalc::Error) { IronCalc.check_xlsx_values(encrypted, []) }
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { write("no zip", [0, 1, 1, 1]) }.message)
   end
 

@@ -65,7 +65,14 @@ fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
 }
 
 fn open(package: &[u8]) -> Result<Archive<'_>> {
-    Ok(ZipArchive::new(Cursor::new(package))?)
+    let mut archive = ZipArchive::new(Cursor::new(package))?;
+    for index in 0..archive.len() {
+        let file = archive.by_index_raw(index)?;
+        if file.encrypted() {
+            return Err(format!("{} is encrypted", file.name()?).into());
+        }
+    }
+    Ok(archive)
 }
 
 /// The XML of the sheet with these values in it, and the problems with them.
@@ -106,9 +113,6 @@ fn replace_files(mut archive: Archive, changed: &HashMap<String, String>) -> Res
     for index in 0..archive.len() {
         let file = archive.by_index_raw(index)?;
         let name = file.name()?.into_owned();
-        if file.encrypted() {
-            return Err(format!("{name} is encrypted").into());
-        }
         match changed.get(name.as_str()) {
             Some(xml) => {
                 let options = file.options();
