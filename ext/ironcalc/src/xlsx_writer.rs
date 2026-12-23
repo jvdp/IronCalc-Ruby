@@ -6,7 +6,8 @@ use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
-use crate::xlsx_sheet::{write_values, Result, Value, Values};
+use crate::xlsx_refusals;
+use crate::xlsx_sheet::{read_sheet, write_values, Result, Value, Values};
 use crate::xml::{Edit, Tags};
 
 #[derive(Deserialize)]
@@ -16,6 +17,9 @@ pub(crate) struct Cell {
     column: i32,
     value: Value,
 }
+
+/// The most text a cell can hold, in UTF-16 code units.
+const MAX_TEXT: usize = 32_767;
 
 /// The xlsx with these values in it. Everything else stays as it is, except
 /// that Excel recalculates the workbook when it opens it.
@@ -31,7 +35,8 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
         let sheet = inspection.sheets.get(index);
         let sheet = sheet.ok_or_else(|| format!("there is no sheet {index}"))?;
         let xml = read(&mut archive, &sheet.file)?;
-        let xml = write_values(&xml, values).map_err(|e| format!("{}: {e}", sheet.name))?;
+        let xml = fill_in(&mut archive, &sheet.file, &xml, values);
+        let xml = xml.map_err(|e| format!("{}: {e}", sheet.name))?;
         changed.insert(sheet.file.as_str(), xml);
     }
     if !changed.is_empty() {
@@ -39,6 +44,12 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
         changed.insert(WORKBOOK, recalculate_on_load(&xml)?);
     }
     replace_files(archive, &changed)
+}
+
+fn fill_in(archive: &mut Archive, file: &str, xml: &str, values: Values) -> Result<String> {
+    let sheet = read_sheet(xml, &values)?;
+    xlsx_refusals::check(archive, file, &sheet, &values)?;
+    write_values(&sheet, values)
 }
 
 /// Of two values for the same cell, the last one counts.
@@ -58,9 +69,12 @@ fn check(cell: &Cell) -> Result<()> {
     if !is_valid_row(row) || !is_valid_column_number(column) {
         return Err(format!("there is no cell at row {row}, column {column}").into());
     }
-    match cell.value {
+    match &cell.value {
         Value::Number(number) if !number.is_finite() => {
             Err(format!("a cell can't hold {number}").into())
+        }
+        Value::Text(text) if text.encode_utf16().count() > MAX_TEXT => {
+            Err(format!("a cell can't hold more than {MAX_TEXT} characters").into())
         }
         _ => Ok(()),
     }

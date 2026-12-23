@@ -18,6 +18,7 @@ mod gvl;
 mod model;
 mod user_model;
 mod xlsx_package;
+mod xlsx_refusals;
 mod xlsx_sheet;
 mod xlsx_writer;
 mod xml;

@@ -96,7 +96,7 @@ class WriteXlsxValuesTest < Minitest::Test
 
   def test_an_empty_row_and_an_empty_sheet
     row = '<row r="6" ht="20" customHeight="1"/>'
-    bytes = workbook(SHEET2, input_rows: row) { |xml| xml.sub(%r{<sheetData>.*</sheetData>}, "<sheetData/>") }
+    bytes = workbook(SHEET2, input_rows: row, protection: "") { |xml| xml.sub(%r{<sheetData>.*</sheetData>}, "<sheetData/>") }
     out = write(bytes, [INPUT, 6, 2, 7], [TOTAL, 4, 2, 7])
     assert_includes content(out, SHEET1), '<row r="6" ht="20" customHeight="1"><c r="B6"><v>7</v></c></row>'
     assert_includes content(out, SHEET2), '<sheetData><row r="4"><c r="B4"><v>7</v></c></row></sheetData>'
@@ -181,6 +181,49 @@ class WriteXlsxValuesTest < Minitest::Test
   def test_refuses_a_formula_cell
     assert_refuses "Total: A1 holds a formula", workbook, [TOTAL, 1, 1, 5]
     assert_refuses "Total: B1 holds a formula", workbook, [TOTAL, 1, 2, nil]
+  end
+
+  def test_refuses_a_covered_cell_of_a_merged_range
+    assert_refuses "Input: H1 is inside a merged range", workbook, [INPUT, 1, 8, 1]
+    assert_equal '<c r="G1" s="1"><v>6</v></c>', cell(write(workbook, [INPUT, 1, 7, 6]), SHEET1, "G1")
+  end
+
+  def test_refuses_a_cell_inside_an_array_formula
+    assert_refuses "Total: C3 is inside an array formula's range", workbook, [TOTAL, 3, 3, 1]
+    data_table = workbook(SHEET2) { |xml| xml.sub('t="array" ref="C2:C3"', 't="dataTable" ref="C2:D3" r1="A1"') }
+    assert_refuses "Total: D3 is inside an array formula's range", data_table, [TOTAL, 3, 4, 1]
+  end
+
+  # New cells take the style of their column, and that of F isn't locked.
+  def test_refuses_locked_cells_on_a_protected_sheet
+    assert_refuses "Input: A1 is locked on a protected sheet", workbook, [INPUT, 1, 1, "x"]
+    assert_refuses "Input: E2 is locked on a protected sheet", workbook, [INPUT, 2, 5, 1]
+    write(workbook, [INPUT, 2, 6, 1], [INPUT, 40, 6, 1])
+    ["", '<sheetProtection sheet="0"/>', "<sheetProtection/>"].each { write(workbook(protection: _1), [INPUT, 1, 1, "x"]) }
+  end
+
+  # Total!A2:B3 as a table, given by a path from the sheet or from the top.
+  def with_table(target: "../tables/table1.xml", attributes: "")
+    parts = XlsxBuilder.parts
+    parts["xl/worksheets/_rels/sheet2.xml.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
+      "<Relationship Id=\"rId1\" Type=\"#{XlsxBuilder::REL}/table\" Target=\"#{target}\"/></Relationships>"
+    parts["xl/tables/table1.xml"] = "<table #{XlsxBuilder::NS} id=\"1\" name=\"T\" ref=\"A2:B3\"#{attributes}><tableColumns count=\"2\"/></table>"
+    XlsxBuilder.zip(parts)
+  end
+
+  def test_refuses_a_table_header
+    ["../tables/table1.xml", "/xl/tables/table1.xml"].each do |target|
+      assert_refuses "Total: B2 is a table's column header", with_table(target: target), [TOTAL, 2, 2, "x"]
+      write(with_table(target: target), [TOTAL, 3, 2, 1], [TOTAL, 2, 4, 1], [TOTAL, 1, 5, 1])
+    end
+    write(with_table(attributes: ' headerRowCount="0"'), [TOTAL, 2, 2, 1])
+  end
+
+  # Excel counts UTF-16 units, so most emoji count twice.
+  def test_refuses_text_that_is_too_long
+    assert_refuses "a cell can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "x" * 32_768]
+    assert_refuses "a cell can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "😀" * 16_384]
+    write(workbook, [INPUT, 3, 1, "x" * 32_767])
   end
 
   def test_refuses_what_is_not_a_cell_or_a_value
@@ -269,20 +312,31 @@ class WriteXlsxValuesTest < Minitest::Test
     [model.get_cell_value_by_index(*cell), model.get_style_for_cell(*cell).except(:quote_prefix)]
   end
 
-  # The cells inside an array formula or a merged range.
+  # The cells inside an array formula or a merged range, and those that hold a
+  # table's header on any sheet.
   def covered_cells(bytes, model)
     model.get_worksheets_properties.each_index.flat_map do |sheet|
-      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet)
+      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet) + table_headers(bytes)
       ranges.flat_map { |rows, columns| [sheet].product([*rows], [*columns]) }
     end
   end
 
   def array_ranges(bytes, sheet)
     file = IronCalc.inspect_xlsx(bytes)[:sheets][sheet][:file]
-    content(bytes, file).scan(/<f t="array"[^>]* ref="([^"]+)"/).map do |(range)|
-      first, last = range.split(":").values_at(0, -1).map { IronCalc.parse_reference_a1(_1) }
-      [first[:row]..last[:row], first[:column]..last[:column]]
+    content(bytes, file).scan(/<f t="array"[^>]* ref="([^"]+)"/).map { |(range)| rows_and_columns(range) }
+  end
+
+  def table_headers(bytes)
+    tables = XlsxBuilder.entries(bytes).filter_map { |name, (_, xml)| xml if name.start_with?("xl/tables/") }
+    tables.map do |xml|
+      rows, columns = rows_and_columns(xml[/<table [^>]*?\bref="([^"]+)"/, 1])
+      [[rows.first], columns]
     end
+  end
+
+  def rows_and_columns(range)
+    first, last = range.split(":").values_at(0, -1).map { IronCalc.parse_reference_a1(_1) }
+    [first[:row]..last[:row], first[:column]..last[:column]]
   end
 
   def merged_ranges(model, sheet)

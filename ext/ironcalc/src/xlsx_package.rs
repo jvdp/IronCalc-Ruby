@@ -78,13 +78,13 @@ struct SheetTag {
 }
 
 #[derive(Deserialize)]
-struct Relationship {
+pub(crate) struct Relationship {
     #[serde(rename = "Id")]
     id: String,
     #[serde(rename = "Type")]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(rename = "Target")]
-    target: String,
+    pub(crate) target: String,
 }
 
 pub(crate) fn read(archive: &mut Archive, file: &str) -> Result<String, String> {
@@ -93,7 +93,7 @@ pub(crate) fn read(archive: &mut Archive, file: &str) -> Result<String, String> 
     Ok(xml.trim_start_matches('\u{feff}').to_string())
 }
 
-fn read_tags<T: DeserializeOwned>(
+pub(crate) fn read_tags<T: DeserializeOwned>(
     archive: &mut Archive,
     file: &str,
     name: &str,

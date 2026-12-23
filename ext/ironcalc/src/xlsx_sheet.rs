@@ -23,17 +23,19 @@ pub(crate) enum Value {
 /// The values by row and column.
 pub(crate) type Values<'a> = BTreeMap<i32, RowValues<'a>>;
 type RowValues<'a> = BTreeMap<i32, &'a Value>;
-type Position = (i32, i32);
+/// A row and a column.
+pub(crate) type Position = (i32, i32);
+/// The first and the last cell of a range.
+pub(crate) type Area = (Position, Position);
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The XML of a sheet with these values in it.
-pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
-    let sheet = read_sheet(xml, &values)?;
+pub(crate) fn write_values(sheet: &Sheet, values: Values) -> Result<String> {
     let Some(start_of_rows) = &sheet.start_of_rows else {
         return Err("it has no place for cells".into());
     };
     let p = sheet.prefix;
-    let mut edit = Edit::new(xml);
+    let mut edit = Edit::new(sheet.xml);
     edit.replace(&sheet.dimension, "");
     edit.replace(
         &start_of_rows.range,
@@ -53,7 +55,8 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
 
 /// Where things are in the XML of a sheet.
 #[derive(Default)]
-struct Sheet<'a> {
+pub(crate) struct Sheet<'a> {
+    xml: &'a str,
     prefix: &'a str,
     /// The columns and the style of the `<col>` tags.
     column_styles: Vec<(RangeInclusive<i32>, String)>,
@@ -67,10 +70,17 @@ struct Sheet<'a> {
     dimension: Range<usize>,
     start_of_rows: Option<Tag<'a>>,
     end_of_rows: usize,
+    pub(crate) merged: Vec<Area>,
+    /// What array formulas and data tables fill.
+    pub(crate) arrays: Vec<Area>,
+    pub(crate) is_protected: bool,
 }
 
-fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>> {
-    let mut sheet = Sheet::default();
+pub(crate) fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>> {
+    let mut sheet = Sheet {
+        xml,
+        ..Default::default()
+    };
     let mut at = (0, 0);
     let mut start_of_cell = 0;
     for tag in Tags::new(xml) {
@@ -100,6 +110,9 @@ fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>> {
             ("c", true) if values.contains_key(&at.0) => {
                 sheet.cells.insert(at, start_of_cell..end);
             }
+            ("f", false) => sheet.arrays.extend(array(&tag)),
+            ("mergeCell", false) => sheet.merged.extend(range(&tag)),
+            ("sheetProtection", false) => sheet.is_protected = tag.is_true("sheet"),
             _ => {}
         }
     }
@@ -117,11 +130,29 @@ fn row_number(row: &Tag, before: i32) -> Option<i32> {
 
 /// A cell without a position comes right after the one before it.
 fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
-    let position = match cell.attribute("r") {
-        Some(name) => parse_reference_a1(&name).map(|r| (r.row, r.column))?,
+    let place = match cell.attribute("r") {
+        Some(name) => position(&name)?,
         None => (before.0, before.1 + 1),
     };
-    Some(position).filter(|position| position.0 == before.0 && *position > before)
+    Some(place).filter(|place| place.0 == before.0 && *place > before)
+}
+
+fn position(name: &str) -> Option<Position> {
+    parse_reference_a1(name).map(|cell| (cell.row, cell.column))
+}
+
+pub(crate) fn area(range: &str) -> Option<Area> {
+    let (first, last) = range.split_once(':').unwrap_or((range, range));
+    Some((position(first)?, position(last)?))
+}
+
+fn range(tag: &Tag) -> Option<Area> {
+    area(&tag.attribute("ref")?)
+}
+
+fn array(formula: &Tag) -> Option<Area> {
+    let kind = formula.attribute("t")?;
+    range(formula).filter(|_| kind == "array" || kind == "dataTable")
 }
 
 fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
@@ -130,26 +161,54 @@ fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
 }
 
 impl Sheet<'_> {
+    pub(crate) fn holds_formula(&self, cell: Position) -> bool {
+        let xml = self
+            .cells
+            .get(&cell)
+            .map_or("", |place| &self.xml[place.clone()]);
+        Tags::new(xml).flatten().any(|tag| tag.name() == "f")
+    }
+
+    /// The index of the style that a cell has, or gets when it is new.
+    pub(crate) fn style(&self, cell: Position) -> usize {
+        let style = match self.cells.get(&cell) {
+            Some(place) => first_tag(&self.xml[place.clone()]).and_then(|c| c.attribute("s")),
+            None => self.new_style(cell),
+        };
+        style.and_then(|style| style.parse().ok()).unwrap_or(0)
+    }
+
+    /// The style of the row or else the column.
+    fn new_style(&self, (row, column): Position) -> Option<String> {
+        let row = self
+            .rows
+            .get(&row)
+            .filter(|row| row.is_true("customFormat"));
+        let mut columns = self.column_styles.iter();
+        let column = columns.find(|(columns, _)| columns.contains(&column));
+        let style = row.and_then(|row| row.attribute("s"));
+        style.or(column.map(|(_, style)| style.clone()))
+    }
+
     fn new_row(&self, row: i32, values: RowValues) -> String {
         let p = self.prefix;
         let cells = values.into_iter();
-        let cells = cells.map(|(column, value)| self.new_cell((row, column), value, None));
+        let cells = cells.map(|(column, value)| self.new_cell((row, column), value));
         let cells: String = cells.collect();
         format!(r#"<{p}row r="{row}">{cells}</{p}row>"#)
     }
 
     fn change_row(&self, edit: &mut Edit, row: i32, tag: &Tag, values: RowValues) -> Result<()> {
         edit.replace(&tag.range, &format!("<{}>", tag.without(&["spans"])));
-        let style = tag.attribute("s").filter(|_| tag.is_true("customFormat"));
         for (column, value) in values {
             let cell = (row, column);
             match self.cells.get(&cell) {
                 Some(place) => {
-                    let new = self.changed_cell(cell, &edit.xml[place.clone()], value)?;
+                    let new = self.changed_cell(&self.xml[place.clone()], value)?;
                     edit.replace(place, &new);
                 }
                 None => {
-                    let new = self.new_cell(cell, value, style.as_ref());
+                    let new = self.new_cell(cell, value);
                     edit.insert(self.place_for_cell(cell, tag), &new);
                 }
             }
@@ -171,25 +230,16 @@ impl Sheet<'_> {
         before.map_or(row_tag.range.end, |(_, place)| place.end)
     }
 
-    fn column_style(&self, column: i32) -> Option<&String> {
-        let mut columns = self.column_styles.iter();
-        let found = columns.find(|(columns, _)| columns.contains(&column));
-        found.map(|(_, style)| style)
-    }
-
-    fn new_cell(&self, cell: Position, value: &Value, row_style: Option<&String>) -> String {
-        let style = row_style.or(self.column_style(cell.1));
-        let style = style.map_or(String::new(), |s| format!(r#" s="{s}""#));
+    fn new_cell(&self, cell: Position, value: &Value) -> String {
+        let style = self
+            .new_style(cell)
+            .map_or(String::new(), |s| format!(r#" s="{s}""#));
         let tag = format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(cell));
         self.cell(&tag, value)
     }
 
-    fn changed_cell(&self, cell: Position, old: &str, value: &Value) -> Result<String> {
-        let mut tags = Tags::new(old);
-        let tag = tags.next().ok_or("it has a tag missing")??;
-        if tags.flatten().any(|tag| tag.name() == "f") {
-            return Err(format!("{} holds a formula", cell_name(cell)).into());
-        }
+    fn changed_cell(&self, old: &str, value: &Value) -> Result<String> {
+        let tag = first_tag(old).ok_or("it has a tag missing")?;
         // The type and the metadata belong to the old value.
         Ok(self.cell(&tag.without(&["t", "vm"]), value))
     }
@@ -234,6 +284,10 @@ fn looks_encoded(text: &str) -> bool {
         && text[2..6].iter().all(u8::is_ascii_hexdigit)
 }
 
-fn cell_name((row, column): Position) -> String {
+fn first_tag(xml: &str) -> Option<Tag<'_>> {
+    Tags::new(xml).next()?.ok()
+}
+
+pub(crate) fn cell_name((row, column): Position) -> String {
     format!("{}{row}", number_to_column(column).unwrap_or_default())
 }

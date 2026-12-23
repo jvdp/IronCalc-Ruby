@@ -209,8 +209,11 @@ module IronCalc
   #     count from 1. The value is a number, text, a boolean, or nil to clear the
   #     cell; a date is Excel's number for it, such as 46023 for 2026-01-01.
   #   @return [String] the content of the new xlsx file
-  #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, or if
-  #     the file can't be written to
+  #   @raise [IronCalc::Error] if a cell can't be filled in, and then nothing is
+  #     written: it holds a formula, is inside an array formula's or a merged
+  #     range, is a table's column header, is locked on a protected sheet, or
+  #     would hold more than 32,767 characters. Also if the file can't be written
+  #     to.
 
   # @!method parse_reference_a1(reference)
   #   @!scope class
