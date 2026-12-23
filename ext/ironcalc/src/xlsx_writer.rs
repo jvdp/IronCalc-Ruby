@@ -104,11 +104,11 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
         let new = tag.without(&["fullCalcOnLoad"]);
         let end = if tag.is_empty { "/>" } else { ">" };
         edit.replace(&tag.range, &format!(r#"<{new} fullCalcOnLoad="1"{end}"#));
-        return Ok(edit.finish());
+        return Ok(edit.finish()?);
     }
     let before = tags().filter(|tag| tag.is_end && BEFORE_CALC_PR.contains(&tag.name()));
     let before = before.last().ok_or("the workbook has no sheets")?;
     let new = format!(r#"<{}calcPr fullCalcOnLoad="1"/>"#, before.prefix);
     edit.insert(before.range.end, &new);
-    Ok(edit.finish())
+    Ok(edit.finish()?)
 }

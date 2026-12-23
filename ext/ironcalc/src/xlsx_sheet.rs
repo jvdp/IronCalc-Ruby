@@ -35,7 +35,10 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let p = sheet.prefix;
     let mut edit = Edit::new(xml);
     edit.replace(&sheet.dimension, "");
-    edit.replace(&start_of_rows.range, &format!("<{p}sheetData>"));
+    edit.replace(
+        &start_of_rows.range,
+        &format!("<{}>", start_of_rows.without(&[])),
+    );
     for (row, values) in values {
         match sheet.rows.get(&row) {
             Some(tag) => sheet.change_row(&mut edit, row, tag, values)?,
@@ -45,7 +48,7 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     if start_of_rows.is_empty {
         edit.insert(sheet.end_of_rows, &format!("</{p}sheetData>"));
     }
-    Ok(edit.finish())
+    Ok(edit.finish()?)
 }
 
 /// Where things are in the XML of a sheet.

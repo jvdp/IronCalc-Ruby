@@ -205,6 +205,25 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { write("no zip", [0, 1, 1, 1]) }.message)
   end
 
+  def test_refuses_a_damaged_sheet
+    {
+      "Total: a tag isn't closed" => ->(xml) { xml.sub("</sheetData></worksheet>", "") },
+      "Total: its tags aren't in the usual order" => ->(xml) { xml.sub("</sheetData>", '</sheetData><sheetData><row r="8"/></sheetData>') }
+    }.each { |problem, damage| assert_refuses problem, workbook(SHEET2, &damage), [TOTAL, 2, 1, 1], [TOTAL, 9, 1, 1] }
+  end
+
+  def test_many_duplicate_attributes_take_no_time
+    bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", "<calcPr#{' a="1"' * 50_000}") }
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    write(bytes, [INPUT, 3, 2, 1])
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
+  end
+
+  def test_keeps_the_attributes_of_the_sheet_data
+    out = write(workbook(SHEET2) { |xml| xml.sub("<sheetData>", '<sheetData xmlns:a="urn:a">') }, [TOTAL, 2, 1, 1])
+    assert_includes content(out, SHEET2), '<sheetData xmlns:a="urn:a"><row r="1">'
+  end
+
   # Two sheets that share a file would both change, or lose one of the values.
   def test_refuses_sheets_that_share_a_file
     bytes = workbook(WORKBOOK) { |xml| xml.sub('r:id="rId1"', 'r:id="rId2"') }

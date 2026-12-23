@@ -9,6 +9,8 @@ pub(crate) struct Tags<'a> {
     xml: &'a str,
     reader: Reader<&'a [u8]>,
     prefix: Option<&'a str>,
+    /// How many tags are open.
+    depth: usize,
 }
 
 pub(crate) struct Tag<'a> {
@@ -32,6 +34,7 @@ impl<'a> Tags<'a> {
             xml,
             reader,
             prefix: None,
+            depth: 0,
         }
     }
 }
@@ -43,12 +46,21 @@ impl<'a> Iterator for Tags<'a> {
         loop {
             let start = self.reader.buffer_position() as usize;
             let (content, is_end) = match self.reader.read_event() {
+                Ok(Event::Eof) if self.depth > 0 => {
+                    self.depth = 0;
+                    let error = "a tag isn't closed".to_string();
+                    return Some(Err(DeError::Custom(error)));
+                }
                 Ok(Event::Eof) => return None,
                 Ok(Event::Start(tag)) => (tag, false),
                 Ok(Event::End(tag)) => (BytesStart::new(tag.name().0.to_string()), true),
                 Ok(_) => continue,
                 Err(error) => return Some(Err(error.into())),
             };
+            match is_end {
+                true => self.depth -= 1,
+                false => self.depth += 1,
+            }
             let range = start..self.reader.buffer_position() as usize;
             let text = &self.xml[range.clone()];
             let prefix = self.prefix.get_or_insert_with(|| {
@@ -102,7 +114,9 @@ impl Tag<'_> {
 
     /// The inside of the tag without some of its attributes.
     pub(crate) fn without(&self, dropped: &[&str]) -> String {
-        let kept = self.content.attributes().flatten();
+        // Checking for duplicates takes very long on a tag with many of them.
+        let mut attributes = self.content.attributes();
+        let kept = attributes.with_checks(false).flatten();
         let kept = kept.filter(|a| !dropped.contains(&a.key.0));
         let kept = kept.map(|a| format!(r#" {}="{}""#, a.key.0, a.value.replace('"', "&quot;")));
         self.full_name().to_string() + &kept.collect::<String>()
@@ -114,6 +128,7 @@ pub(crate) struct Edit<'a> {
     pub(crate) xml: &'a str,
     copied: usize,
     out: String,
+    is_in_order: bool,
 }
 
 impl<'a> Edit<'a> {
@@ -123,11 +138,15 @@ impl<'a> Edit<'a> {
             xml,
             copied: 0,
             out,
+            is_in_order: true,
         }
     }
 
     pub(crate) fn replace(&mut self, range: &Range<usize>, with: &str) {
-        self.out += &self.xml[self.copied..range.start];
+        match self.xml.get(self.copied..range.start) {
+            Some(kept) => self.out += kept,
+            None => self.is_in_order = false,
+        }
         self.out += with;
         self.copied = range.end;
     }
@@ -136,7 +155,10 @@ impl<'a> Edit<'a> {
         self.replace(&(at..at), xml);
     }
 
-    pub(crate) fn finish(self) -> String {
-        self.out + &self.xml[self.copied..]
+    pub(crate) fn finish(self) -> Result<String, String> {
+        match self.is_in_order {
+            true => Ok(self.out + &self.xml[self.copied..]),
+            false => Err("its tags aren't in the usual order".to_string()),
+        }
     }
 }
