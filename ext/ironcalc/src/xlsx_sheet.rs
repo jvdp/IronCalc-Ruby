@@ -164,8 +164,12 @@ pub(crate) fn parse_area(range: &str) -> Option<Area> {
     })
 }
 
+/// The area of a tag, unless it is a single cell: that can't cover others.
 fn area(tag: &Tag) -> Option<Area> {
-    parse_area(&tag.attribute("ref")?)
+    let area = parse_area(&tag.attribute("ref")?);
+    area.filter(|area| {
+        area.rows.start() < area.rows.end() || area.columns.start() < area.columns.end()
+    })
 }
 
 fn array_area(formula: &Tag) -> Option<Area> {
@@ -203,7 +207,7 @@ impl Sheet<'_> {
     /// The style of the row or else the column.
     fn new_style(&self, (row, column): Position) -> Option<String> {
         let row = self.rows.get(&row).filter(|r| r.is_true("customFormat"));
-        let style = row.and_then(|row| row.attribute("s"));
+        let style = row.map(|row| row.attribute("s").unwrap_or("0".to_string()));
         style.or(self.column_style(column).cloned())
     }
 

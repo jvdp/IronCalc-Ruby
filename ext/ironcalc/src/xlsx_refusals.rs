@@ -63,18 +63,19 @@ fn table_headers(archive: &mut Archive, sheet_file: &str) -> Result<Vec<Area>> {
 fn header(table: &Table) -> Result<Area> {
     let mut area = parse_area(&table.range).ok_or("it has a table without a range")?;
     let first = *area.rows.start();
-    area.rows = first..=first + table.header_rows.unwrap_or(1) - 1;
+    area.rows = first..=first.saturating_add(table.header_rows.unwrap_or(1)) - 1;
     Ok(area)
 }
 
 #[derive(Deserialize)]
 struct Styles {
-    #[serde(rename = "cellXfs")]
+    #[serde(rename = "cellXfs", default)]
     cells: CellStyles,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct CellStyles {
+    #[serde(default)]
     xf: Vec<CellStyle>,
 }
 
@@ -91,7 +92,9 @@ struct Protection {
 
 /// Whether each style locks its cells, which is the default.
 fn locked_styles(archive: &mut Archive) -> Result<Vec<bool>> {
-    let styles: Styles = quick_xml::de::from_str(&read(archive, "xl/styles.xml")?)?;
+    let file = "xl/styles.xml";
+    let styles: Styles = quick_xml::de::from_str(&read(archive, file)?)
+        .map_err(|error| format!("{file}: {error}"))?;
     let styles = styles.cells.xf.into_iter();
     let locked = styles.map(|style| style.protection.and_then(|p| p.locked).unwrap_or(true));
     Ok(locked.collect())

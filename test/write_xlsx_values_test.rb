@@ -202,22 +202,42 @@ class WriteXlsxValuesTest < Minitest::Test
     ["", '<sheetProtection sheet="0"/>', "<sheetProtection/>"].each { write(workbook(protection: _1), [INPUT, 1, 1, "x"]) }
   end
 
+  # The style of such a row is style 0, not that of the column.
+  def test_a_row_with_its_own_style_but_no_number_for_it
+    bytes = workbook(SHEET1) { |xml| xml.sub('<row r="2"', '<row r="2" customFormat="1"') }
+    assert_refuses "Input: F2 is locked on a protected sheet", bytes, [INPUT, 2, 6, 1]
+  end
+
+  def test_all_cells_are_locked_without_cell_styles
+    ["", "<cellXfs/>"].each do |styles|
+      bytes = workbook("xl/styles.xml") { |xml| xml.sub(%r{<cellXfs.*</cellXfs>}m, styles) }
+      assert_refuses "Input: B3 is locked on a protected sheet", bytes, [INPUT, 3, 2, 1]
+    end
+  end
+
   # Total!A2:B3 as a table, given by a path from the sheet or from the top.
-  def with_table(target: "../tables/table1.xml", attributes: "")
+  def with_table(target: "../tables/table1.xml", attributes: "", links: 1, padding: "")
     parts = XlsxBuilder.parts
     parts["xl/worksheets/_rels/sheet2.xml.rels"] = %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">) +
-      %(<Relationship Id="rId1" Type="#{XlsxBuilder::REL}/table" Target="#{target}"/></Relationships>)
-    parts["xl/tables/table1.xml"] = %(<table #{XlsxBuilder::NS} id="1" name="T" ref="A2:B3"#{attributes}><tableColumns count="2"/></table>)
+      %(<Relationship Id="rId1" Type="#{XlsxBuilder::REL}/table" Target="#{target}"/>) * links + "</Relationships>"
+    parts["xl/tables/table1.xml"] = %(<table #{XlsxBuilder::NS} id="1" name="T" ref="A2:B3"#{attributes}><tableColumns count="2"/>#{padding}</table>)
     XlsxBuilder.zip(parts)
   end
 
   def test_refuses_a_table_header
-    ["../tables/table1.xml", "/xl/tables/table1.xml"].each do |target|
+    ["../tables/table1.xml", "./../tables/table1.xml", "/xl/tables/table1.xml"].each do |target|
       bytes = with_table(target: target)
       assert_refuses "Total: B2 is a table's column header", bytes, [TOTAL, 2, 2, "x"]
       write(bytes, [TOTAL, 3, 2, 1], [TOTAL, 2, 4, 1], [TOTAL, 1, 5, 1])
     end
     write(with_table(attributes: ' headerRowCount="0"'), [TOTAL, 2, 2, 1])
+    assert_refuses "Total: B2 is a table's column header", with_table(attributes: ' headerRowCount="2147483647"'), [TOTAL, 2, 2, 1]
+  end
+
+  # One read of this table takes some milliseconds, a thousand take seconds.
+  def test_many_links_to_a_table_take_no_time
+    bytes = with_table(links: 1000, padding: " " * 5_000_000)
+    assert_quick { write(bytes, [TOTAL, 3, 2, 1]) }
   end
 
   # Excel counts UTF-16 units, so most emoji count twice.
@@ -256,11 +276,15 @@ class WriteXlsxValuesTest < Minitest::Test
     }.each { |problem, damage| assert_refuses problem, workbook(SHEET2, &damage), [TOTAL, 2, 1, 1], [TOTAL, 9, 1, 1] }
   end
 
+  def assert_quick
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    yield
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
+  end
+
   def test_many_duplicate_attributes_take_no_time
     bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", "<calcPr#{' a="1"' * 50_000}") }
-    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    write(bytes, [INPUT, 3, 2, 1])
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
+    assert_quick { write(bytes, [INPUT, 3, 2, 1]) }
   end
 
   def test_keeps_the_attributes_of_the_sheet_data

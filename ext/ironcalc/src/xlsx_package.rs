@@ -172,6 +172,7 @@ fn resolve(folder: &str, target: &str) -> String {
     let mut path: Vec<&str> = folder.split('/').collect();
     for step in target.split('/') {
         match step {
+            "." => {}
             ".." => drop(path.pop()),
             step => path.push(step),
         }

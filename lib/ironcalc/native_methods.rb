@@ -212,8 +212,8 @@ module IronCalc
   #   @raise [IronCalc::Error] if a cell can't be filled in, and then nothing is
   #     written: it holds a formula, is inside an array formula's or a merged
   #     range, is a table's column header, is locked on a protected sheet, or
-  #     would hold more than 32,767 characters. Also if the file can't be written
-  #     to.
+  #     would hold more than 32,767 characters. Also if a cell doesn't exist, or
+  #     the file can't be written to.
 
   # @!method parse_reference_a1(reference)
   #   @!scope class
