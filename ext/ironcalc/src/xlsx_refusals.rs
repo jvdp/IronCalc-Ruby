@@ -55,7 +55,7 @@ fn contains((first, last): &Area, cell: Position) -> bool {
 #[derive(Deserialize)]
 struct Table {
     #[serde(rename = "ref")]
-    area: String,
+    range: String,
     #[serde(rename = "headerRowCount")]
     header_rows: Option<i32>,
 }
@@ -63,14 +63,17 @@ struct Table {
 fn table_headers(archive: &mut Archive, sheet_file: &str) -> Result<Vec<Area>> {
     let mut headers = Vec::new();
     for file in table_files(archive, sheet_file)? {
-        let tables: Vec<Table> = read_tags(archive, &file, "table")?;
-        for table in tables {
-            let (first, last) = parse_area(&table.area).ok_or("it has a table without a range")?;
-            let last_row = first.0 + table.header_rows.unwrap_or(1) - 1;
-            headers.push((first, (last_row, last.1)));
+        for table in read_tags::<Table>(archive, &file, "table")? {
+            headers.push(header(&table)?);
         }
     }
     Ok(headers)
+}
+
+fn header(table: &Table) -> Result<Area> {
+    let (first, last) = parse_area(&table.range).ok_or("it has a table without a range")?;
+    let last_row = first.0 + table.header_rows.unwrap_or(1) - 1;
+    Ok((first, (last_row, last.1)))
 }
 
 #[derive(Deserialize)]
