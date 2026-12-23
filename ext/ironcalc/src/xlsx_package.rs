@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{BufReader, Cursor};
+use std::io::{BufRead, BufReader, Cursor};
 
 use quick_xml::events::Event;
-use quick_xml::{Reader, XmlVersion};
+use quick_xml::{DeError, Reader, XmlVersion};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zip::result::ZipResult;
@@ -86,8 +86,7 @@ struct Relationship {
     target: String,
 }
 
-/// The tags with this name at any depth, as the engine finds them.
-fn tags<T: DeserializeOwned>(
+fn read_tags<T: DeserializeOwned>(
     archive: &mut Archive,
     file: &str,
     tag: &str,
@@ -96,29 +95,32 @@ fn tags<T: DeserializeOwned>(
     if zipped.size() > MAX_PARSED {
         return Err(format!("{file} is larger than 32 MB"));
     }
-    let mut reader = Reader::from_reader(BufReader::new(zipped));
-    let (mut buffer, mut found) = (Vec::new(), Vec::new());
+    find_tags(BufReader::new(zipped), tag).map_err(|e| format!("{file}: {e}"))
+}
+
+/// The tags with this name at any depth, as the engine finds them.
+fn find_tags<T: DeserializeOwned>(xml: impl BufRead, tag: &str) -> Result<Vec<T>, DeError> {
+    let mut reader = Reader::from_reader(xml);
+    let mut found = Vec::new();
     loop {
-        let event = reader.read_event_into(&mut buffer);
-        match event.map_err(|e| format!("{file}: {e}"))? {
+        match reader.read_event_into(&mut Vec::new())? {
             Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == tag => {
                 let attributes = e.attributes().into_map_access(XmlVersion::Implicit1_0, "");
-                found.push(T::deserialize(attributes).map_err(|e| format!("{file}: {e}"))?);
+                found.push(T::deserialize(attributes)?);
             }
             Event::Eof => return Ok(found),
             _ => {}
         }
-        buffer.clear();
     }
 }
 
 /// The worksheets in the order the engine loads them. No two share a file: a
 /// small xlsx could repeat a long file name very often.
 fn worksheets(archive: &mut Archive, files: &[File]) -> Result<Vec<Sheet>, String> {
-    let rels: Vec<Relationship> = tags(archive, WORKBOOK_RELS, "Relationship")?;
+    let rels: Vec<Relationship> = read_tags(archive, WORKBOOK_RELS, "Relationship")?;
     let rels = rels.into_iter().map(|r| (r.id.clone(), r)).collect();
     let mut unused: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
-    let sheets = tags(archive, WORKBOOK, "sheet")?.into_iter();
+    let sheets = read_tags(archive, WORKBOOK, "sheet")?.into_iter();
     let worksheets = sheets.filter_map(|tag| worksheet(tag, &rels).transpose());
     worksheets
         .map(|sheet| match sheet? {
