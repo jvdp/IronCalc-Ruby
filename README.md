@@ -181,7 +181,9 @@ in a file you didn't make are lost. To fill in values and keep the rest, write
 them into the file itself:
 
 ```ruby
-bytes = IronCalc.write_xlsx_values(bytes, [{sheet: 0, row: 3, column: 2, value: 250}])
+xlsx_bytes = File.binread("in.xlsx")
+xlsx_bytes = IronCalc.write_xlsx_values(xlsx_bytes, [{sheet: 0, row: 3, column: 2, value: 250}])
+File.binwrite("out.xlsx", xlsx_bytes)
 ```
 
 Loading releases Ruby's global lock, so other threads keep running and several

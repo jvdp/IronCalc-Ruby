@@ -185,28 +185,30 @@ module IronCalc
   #   @return [Hash] +{files:, sheets:, problems:}+
   #   @raise [IronCalc::Error] if the bytes aren't a readable zip
 
-  # @!method write_xlsx_values(bytes, cells)
+  # @!method write_xlsx_values(xlsx_bytes, cells)
   #   @!scope class
   #   Writes values into an xlsx file and keeps everything else in it, such as
   #   charts, pictures and data validation. Use it to fill in a file you didn't
   #   make: saving a {Model} keeps only what IronCalc knows.
   #
-  #     IronCalc.write_xlsx_values(bytes, [
+  #     xlsx_bytes = File.binread("in.xlsx")
+  #     xlsx_bytes = IronCalc.write_xlsx_values(xlsx_bytes, [
   #       {sheet: 0, row: 3, column: 2, value: 250},
   #       {sheet: 0, row: 3, column: 1, value: "low"}
   #     ])
+  #     File.binwrite("out.xlsx", xlsx_bytes)
   #
   #   A cell keeps its style; a new one takes that of its row or column. The
   #   results of formulas aren't updated: Excel recalculates them when it opens
   #   the file, but other programs, such as LibreOffice, can show the old ones.
   #   A pivot table keeps its old numbers until it's refreshed.
   #
-  #   @param bytes [String] binary xlsx bytes
+  #   @param xlsx_bytes [String] the content of the xlsx file
   #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+. +sheet+ is
   #     the position in the +sheets+ of {.inspect_xlsx}, from 0; rows and columns
   #     count from 1. The value is a number, text, a boolean, or nil to clear the
   #     cell; a date is Excel's number for it, such as 46023 for 2026-01-01.
-  #   @return [String] binary xlsx bytes
+  #   @return [String] the content of the new xlsx file
   #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, or if
   #     the file can't be written to
 
