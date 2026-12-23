@@ -147,6 +147,13 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_includes content(out, SHEET2), '<row><c/><c><v>10</v></c><c r="C1"><v>11</v></c></row><row r="3"><c r="A3"><v>12</v></c></row><row r="4"/><row><c><v>13</v></c></row>'
   end
 
+  # Which it doesn't allow, but it shouldn't end the process either.
+  def test_a_dimension_after_the_cells
+    parts = XlsxBuilder.parts
+    parts[SHEET2] = parts[SHEET2].sub('<dimension ref="A1:D3"/>', "").sub("</sheetData>", '</sheetData><dimension ref="A1:D3"/>')
+    assert_includes content(write(XlsxBuilder.zip(parts), [TOTAL, 8, 1, 7]), SHEET2), '</row></sheetData><dimension ref="A1:D3"/>'
+  end
+
   def test_a_form_control
     anchor = '<controls><control name="a" shapeId="1"><anchor><from><xdr:col xmlns:xdr="d">1</xdr:col><xdr:row xmlns:xdr="d">1</xdr:row></from></anchor></control></controls>'
     parts = XlsxBuilder.parts

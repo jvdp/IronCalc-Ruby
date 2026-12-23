@@ -35,7 +35,8 @@ enum Value {
 }
 
 type Position = (i32, i32);
-type Values<'a> = BTreeMap<Position, &'a Value>;
+/// The values by row and column.
+type Values<'a> = BTreeMap<i32, BTreeMap<i32, &'a Value>>;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The xlsx with these values in it. Everything else stays as it is, except
@@ -49,7 +50,8 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     for cell in cells {
         check(cell)?;
         let values = sheets.entry(cell.sheet).or_default();
-        values.insert((cell.row, cell.column), &cell.value);
+        let row = values.entry(cell.row).or_default();
+        row.insert(cell.column, &cell.value);
     }
 
     let mut archive = ZipArchive::new(Cursor::new(package))?;
@@ -133,6 +135,13 @@ impl<'a> Edit<'a> {
         self.copied = range.end;
     }
 
+    /// Replaces a start tag, and tells whether it was an empty one, such as
+    /// `<row/>`, that now needs an end tag.
+    fn open(&mut self, tag: &Range<usize>, with: &str) -> bool {
+        self.replace(tag.clone(), &format!("<{with}>"));
+        self.xml[tag.clone()].ends_with("/>")
+    }
+
     fn insert(&mut self, at: usize, xml: &str) {
         self.replace(at..at, xml);
     }
@@ -142,117 +151,181 @@ impl<'a> Edit<'a> {
     }
 }
 
-/// The styles that new cells take from their row or column.
+/// Where things are in the XML of a sheet.
 #[derive(Default)]
-struct Styles {
-    row: Option<String>,
-    columns: Vec<(i32, i32, String)>,
+struct Sheet {
+    /// Some programs write every tag with a prefix, such as `<x:c>`.
+    prefix: String,
+    /// The first and last column, and the style, of the `<col>` tags.
+    column_styles: Vec<(i32, i32, String)>,
+    /// The start tag of each row.
+    rows: BTreeMap<i32, Range<usize>>,
+    /// The cells of the rows that get values.
+    cells: BTreeMap<Position, Range<usize>>,
+    dimension: Range<usize>,
+    start_of_rows: Range<usize>,
+    end_of_rows: usize,
 }
 
-impl Styles {
-    fn read_column(&mut self, col: &BytesStart) {
-        if let Some(style) = attribute(col, "style") {
-            let columns = (number(col, "min"), number(col, "max"), style);
-            self.columns.push(columns);
-        }
-    }
-
-    fn read_row(&mut self, row: &BytesStart) {
-        let custom = attribute(row, "customFormat").is_some_and(|c| c == "1" || c == "true");
-        self.row = attribute(row, "s").filter(|_| custom);
-    }
-
-    fn of(&self, column: i32) -> Option<&String> {
-        let mut columns = self.columns.iter();
-        let found = columns.find(|(min, max, _)| (*min..=*max).contains(&column));
-        self.row.as_ref().or(found.map(|(_, _, style)| style))
-    }
-}
-
-fn write_values(xml: &str, mut values: Values) -> Result<String> {
+fn read_sheet(xml: &str, values: &Values) -> Result<Sheet> {
+    let mut sheet = Sheet::default();
     let mut reader = Reader::from_str(xml);
-    let mut edit = Edit::new(xml);
-    let mut styles = Styles::default();
-    // Some programs write every tag with a prefix, such as `<x:c>`.
-    let mut prefix = String::new();
+    // Reads `<row/>` as `<row></row>`.
+    reader.config_mut().expand_empty_elements = true;
     let mut at = (0, 0);
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event()?;
-        let end = reader.buffer_position() as usize;
-        let is_empty = matches!(event, Event::Empty(_));
-        match event {
-            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "worksheet" => {
-                prefix = e.name().0.replace("worksheet", "");
+        let tag = start..reader.buffer_position() as usize;
+        let e = match event {
+            Event::Start(e) => e,
+            Event::End(e) if unprefixed(e.name().0, &sheet.prefix) == "sheetData" => {
+                sheet.end_of_rows = start;
+                continue;
             }
-            Event::Start(e) | Event::Empty(e) => match unprefixed(e.name().0, &prefix) {
-                "dimension" => edit.replace(start..end_of(&mut reader, &e, is_empty)?, ""),
-                "col" => styles.read_column(&e),
-                "sheetData" if is_empty => {
-                    let rows = new_rows(take_before(&mut values, (i32::MAX, 0)), &styles, &prefix);
-                    let tag = e.name().0;
-                    edit.replace(start..end, &format!("<{tag}>{rows}</{tag}>"));
+            Event::Eof => return Ok(sheet),
+            _ => continue,
+        };
+        if e.local_name().as_ref() == "worksheet" {
+            sheet.prefix = e.name().0.replace("worksheet", "");
+        }
+        match unprefixed(e.name().0, &sheet.prefix) {
+            "dimension" if sheet.start_of_rows.is_empty() => {
+                reader.read_to_end(e.name())?;
+                sheet.dimension = start..reader.buffer_position() as usize;
+            }
+            "col" => sheet.column_styles.extend(column_style(&e)),
+            "sheetData" => sheet.start_of_rows = tag,
+            "row" => {
+                let row = attribute(&e, "r").map_or(at.0 + 1, |r| r.parse().unwrap_or(0));
+                if row <= at.0 {
+                    return Err("its rows aren't numbered in order".into());
                 }
-                "row" => {
-                    let row = attribute(&e, "r").map_or(at.0 + 1, |r| r.parse().unwrap_or(0));
-                    if row <= at.0 {
-                        return Err("its rows aren't numbered in order".into());
-                    }
-                    at = (row, 0);
-                    styles.row = None;
-                    let before = take_before(&mut values, at);
-                    edit.insert(start, &new_rows(before, &styles, &prefix));
-                    styles.read_row(&e);
-                    if values.range(..(row + 1, 0)).next().is_none() {
-                        continue;
-                    }
-                    let mut tag = format!("<{}>", without(&e, &["spans"]));
-                    if is_empty {
-                        let cells = take_before(&mut values, (row + 1, 0));
-                        tag += &new_cells(cells, &styles, &prefix);
-                        tag += &format!("</{}>", e.name().0);
-                    }
-                    edit.replace(start..end, &tag);
+                at = (row, 0);
+                sheet.rows.insert(row, tag);
+            }
+            "c" => {
+                let cell = attribute(&e, "r").map_or((at.0, at.1 + 1), |r| {
+                    parse_reference_a1(&r).map_or((0, 0), |r| (r.row, r.column))
+                });
+                if cell.0 != at.0 || cell <= at {
+                    return Err("its cells aren't numbered in order".into());
                 }
-                "c" => {
-                    let position = attribute(&e, "r").map_or((at.0, at.1 + 1), |r| {
-                        parse_reference_a1(&r).map_or((0, 0), |r| (r.row, r.column))
-                    });
-                    if position.0 != at.0 || position <= at {
-                        return Err("its cells aren't numbered in order".into());
-                    }
-                    at = position;
-                    let before = take_before(&mut values, position);
-                    edit.insert(start, &new_cells(before, &styles, &prefix));
-                    if let Some(value) = values.remove(&position) {
-                        let end = end_of(&mut reader, &e, is_empty)?;
-                        let formula = [">", " ", "/"].map(|end| format!("<{prefix}f{end}"));
-                        if formula.iter().any(|f| xml[start..end].contains(f)) {
-                            return Err(format!("{} holds a formula", name(position)).into());
-                        }
-                        let tag = without(&e, &["t", "vm"]);
-                        edit.replace(start..end, &cell(&tag, value, &prefix));
-                    }
+                at = cell;
+                if values.contains_key(&cell.0) {
+                    reader.read_to_end(e.name())?;
+                    let end = reader.buffer_position() as usize;
+                    sheet.cells.insert(cell, start..end);
                 }
-                _ => {}
-            },
-            Event::End(e) => match unprefixed(e.name().0, &prefix) {
-                "row" => {
-                    let rest = take_before(&mut values, (at.0 + 1, 0));
-                    edit.insert(start, &new_cells(rest, &styles, &prefix));
-                }
-                "sheetData" => {
-                    styles.row = None;
-                    let rest = take_before(&mut values, (i32::MAX, 0));
-                    edit.insert(start, &new_rows(rest, &styles, &prefix));
-                }
-                _ => {}
-            },
-            Event::Eof if values.is_empty() => return Ok(edit.finish()),
-            Event::Eof => return Err("it has no place for cells".into()),
+            }
             _ => {}
         }
     }
+}
+
+impl Sheet {
+    fn place_for_row(&self, row: i32) -> usize {
+        let next = self.rows.range(row..).next();
+        next.map_or(self.end_of_rows, |(_, tag)| tag.start)
+    }
+
+    /// Right after the cell before it, or at the start of the row.
+    fn place_for_cell(&self, (row, column): Position, row_tag: &Range<usize>) -> usize {
+        let before = self.cells.range((row, 0)..(row, column)).next_back();
+        before.map_or(row_tag.end, |(_, cell)| cell.end)
+    }
+
+    fn column_style(&self, column: i32) -> Option<&String> {
+        let mut columns = self.column_styles.iter();
+        let found = columns.find(|(first, last, _)| (*first..=*last).contains(&column));
+        found.map(|(_, _, style)| style)
+    }
+
+    fn new_cell(&self, cell: Position, value: &Value, row_style: Option<&String>) -> String {
+        let style = row_style.or(self.column_style(cell.1));
+        let style = style.map_or(String::new(), |s| format!(" s=\"{s}\""));
+        let tag = format!("{}c r=\"{}\"{style}", self.prefix, name(cell));
+        cell_xml(&tag, value, &self.prefix)
+    }
+}
+
+fn write_values(xml: &str, values: Values) -> Result<String> {
+    let sheet = read_sheet(xml, &values)?;
+    if sheet.start_of_rows.is_empty() {
+        return Err("it has no place for cells".into());
+    }
+    let p = &sheet.prefix;
+    let mut edit = Edit::new(xml);
+    edit.replace(sheet.dimension.clone(), "");
+    let is_empty = edit.open(&sheet.start_of_rows, &format!("{p}sheetData"));
+    for (row, values) in values {
+        match sheet.rows.get(&row) {
+            Some(tag) => write_row(&mut edit, &sheet, row, tag, values)?,
+            None => {
+                let cells = values.into_iter();
+                let cells = cells.map(|(column, value)| sheet.new_cell((row, column), value, None));
+                let cells: String = cells.collect();
+                let xml = format!("<{p}row r=\"{row}\">{cells}</{p}row>");
+                edit.insert(sheet.place_for_row(row), &xml);
+            }
+        }
+    }
+    if is_empty {
+        edit.insert(sheet.end_of_rows, &format!("</{p}sheetData>"));
+    }
+    Ok(edit.finish())
+}
+
+/// Writes values into a row that is there.
+fn write_row(
+    edit: &mut Edit,
+    sheet: &Sheet,
+    row: i32,
+    tag: &Range<usize>,
+    values: BTreeMap<i32, &Value>,
+) -> Result<()> {
+    let old = start_tag(&edit.xml[tag.clone()])?;
+    let style = attribute(&old, "s").filter(|_| is_true(&old, "customFormat"));
+    let is_empty = edit.open(tag, &without(&old, &["spans"]));
+    for (column, value) in values {
+        let position = (row, column);
+        match sheet.cells.get(&position) {
+            Some(cell) => {
+                let old = &edit.xml[cell.clone()];
+                if holds_formula(old, &sheet.prefix) {
+                    return Err(format!("{} holds a formula", name(position)).into());
+                }
+                let tag = without(&start_tag(old)?, &["t", "vm"]);
+                edit.replace(cell.clone(), &cell_xml(&tag, value, &sheet.prefix));
+            }
+            None => {
+                let xml = sheet.new_cell(position, value, style.as_ref());
+                edit.insert(sheet.place_for_cell(position, tag), &xml);
+            }
+        }
+    }
+    if is_empty {
+        edit.insert(tag.end, &format!("</{}>", old.name().0));
+    }
+    Ok(())
+}
+
+fn holds_formula(cell: &str, prefix: &str) -> bool {
+    [">", " ", "/"]
+        .iter()
+        .any(|end| cell.contains(&format!("<{prefix}f{end}")))
+}
+
+fn start_tag(xml: &str) -> Result<BytesStart<'_>> {
+    match Reader::from_str(xml).read_event()? {
+        Event::Start(tag) | Event::Empty(tag) => Ok(tag),
+        _ => Err("it has a tag that can't be read".into()),
+    }
+}
+
+fn column_style(col: &BytesStart) -> Option<(i32, i32, String)> {
+    let style = attribute(col, "style")?;
+    Some((number(col, "min"), number(col, "max"), style))
 }
 
 /// The name of a sheet's or workbook's own tag, or nothing for a tag of
@@ -273,31 +346,7 @@ fn end_of(reader: &mut Reader<&[u8]>, element: &BytesStart, is_empty: bool) -> R
     Ok(reader.buffer_position() as usize)
 }
 
-fn take_before<'a>(values: &mut Values<'a>, end: Position) -> Values<'a> {
-    let rest = values.split_off(&end);
-    std::mem::replace(values, rest)
-}
-
-fn new_rows(mut values: Values, styles: &Styles, prefix: &str) -> String {
-    let mut rows = String::new();
-    while let Some(&(row, _)) = values.keys().next() {
-        let cells = new_cells(take_before(&mut values, (row + 1, 0)), styles, prefix);
-        rows += &format!("<{prefix}row r=\"{row}\">{cells}</{prefix}row>");
-    }
-    rows
-}
-
-fn new_cells(values: Values, styles: &Styles, prefix: &str) -> String {
-    let cells = values.into_iter().map(|(position, value)| {
-        let style = styles.of(position.1);
-        let style = style.map_or(String::new(), |s| format!(" s=\"{s}\""));
-        let tag = format!("{prefix}c r=\"{}\"{style}", name(position));
-        cell(&tag, value, prefix)
-    });
-    cells.collect()
-}
-
-fn cell(tag: &str, value: &Value, p: &str) -> String {
+fn cell_xml(tag: &str, value: &Value, p: &str) -> String {
     match value {
         Value::Blank => format!("<{tag}/>"),
         Value::Bool(value) => format!("<{tag} t=\"b\"><{p}v>{}</{p}v></{p}c>", u8::from(*value)),
@@ -350,6 +399,10 @@ fn attribute(element: &BytesStart, name: &str) -> Option<String> {
 fn number(element: &BytesStart, name: &str) -> i32 {
     let number = attribute(element, name).and_then(|n| n.parse().ok());
     number.unwrap_or(0)
+}
+
+fn is_true(element: &BytesStart, name: &str) -> bool {
+    attribute(element, name).is_some_and(|value| value == "1" || value == "true")
 }
 
 /// The inside of a tag without some of its attributes.
