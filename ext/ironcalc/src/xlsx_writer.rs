@@ -81,10 +81,8 @@ fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Resul
         match changed.get(name.as_str()) {
             Some(xml) => {
                 let options = file.options();
-                writer.start_file(
-                    name,
-                    options.compression_method(CompressionMethod::Deflated),
-                )?;
+                let options = options.compression_method(CompressionMethod::Deflated);
+                writer.start_file(name, options)?;
                 writer.write_all(xml.as_bytes())?;
             }
             None => writer.raw_copy_file(file)?,
