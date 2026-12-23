@@ -205,16 +205,17 @@ class WriteXlsxValuesTest < Minitest::Test
   # Total!A2:B3 as a table, given by a path from the sheet or from the top.
   def with_table(target: "../tables/table1.xml", attributes: "")
     parts = XlsxBuilder.parts
-    parts["xl/worksheets/_rels/sheet2.xml.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
-      "<Relationship Id=\"rId1\" Type=\"#{XlsxBuilder::REL}/table\" Target=\"#{target}\"/></Relationships>"
-    parts["xl/tables/table1.xml"] = "<table #{XlsxBuilder::NS} id=\"1\" name=\"T\" ref=\"A2:B3\"#{attributes}><tableColumns count=\"2\"/></table>"
+    parts["xl/worksheets/_rels/sheet2.xml.rels"] = %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">) +
+      %(<Relationship Id="rId1" Type="#{XlsxBuilder::REL}/table" Target="#{target}"/></Relationships>)
+    parts["xl/tables/table1.xml"] = %(<table #{XlsxBuilder::NS} id="1" name="T" ref="A2:B3"#{attributes}><tableColumns count="2"/></table>)
     XlsxBuilder.zip(parts)
   end
 
   def test_refuses_a_table_header
     ["../tables/table1.xml", "/xl/tables/table1.xml"].each do |target|
-      assert_refuses "Total: B2 is a table's column header", with_table(target: target), [TOTAL, 2, 2, "x"]
-      write(with_table(target: target), [TOTAL, 3, 2, 1], [TOTAL, 2, 4, 1], [TOTAL, 1, 5, 1])
+      bytes = with_table(target: target)
+      assert_refuses "Total: B2 is a table's column header", bytes, [TOTAL, 2, 2, "x"]
+      write(bytes, [TOTAL, 3, 2, 1], [TOTAL, 2, 4, 1], [TOTAL, 1, 5, 1])
     end
     write(with_table(attributes: ' headerRowCount="0"'), [TOTAL, 2, 2, 1])
   end
@@ -315,8 +316,9 @@ class WriteXlsxValuesTest < Minitest::Test
   # The cells inside an array formula or a merged range, and those that hold a
   # table's header on any sheet.
   def covered_cells(bytes, model)
+    headers = table_headers(bytes)
     model.get_worksheets_properties.each_index.flat_map do |sheet|
-      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet) + table_headers(bytes)
+      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet) + headers
       ranges.flat_map { |rows, columns| [sheet].product([*rows], [*columns]) }
     end
   end
