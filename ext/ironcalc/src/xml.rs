@@ -125,7 +125,7 @@ impl Tag<'_> {
 
 /// A copy of some XML with pieces of it replaced, from front to back.
 pub(crate) struct Edit<'a> {
-    pub(crate) xml: &'a str,
+    xml: &'a str,
     copied: usize,
     out: String,
     is_in_order: bool,
