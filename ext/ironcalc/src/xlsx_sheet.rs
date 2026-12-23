@@ -207,20 +207,16 @@ impl Sheet {
             Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
             // The engine doesn't decode `_xHHHH_` in inline text.
             Value::Text(text) if encode(text) != *text => {
-                (r#" t="str""#, plain(&escape(&encode(text))))
+                (r#" t="str""#, plain(&partial_escape(encode(text))))
             }
             Value::Text(text) => {
-                let text = format!(r#"<{p}t xml:space="preserve">{}</{p}t>"#, escape(text));
+                let text = partial_escape(text);
+                let text = format!(r#"<{p}t xml:space="preserve">{text}</{p}t>"#);
                 (r#" t="inlineStr""#, format!("<{p}is>{text}</{p}is>"))
             }
         };
         format!("<{tag}{kind}>{content}</{p}c>")
     }
-}
-
-fn escape(text: &str) -> String {
-    // A literal CR would be read back as LF.
-    partial_escape(text).replace('\r', "&#13;")
 }
 
 /// Writes the characters XML can't hold as Excel's `_xHHHH_`, and the first
