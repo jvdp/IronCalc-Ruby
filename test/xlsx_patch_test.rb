@@ -11,16 +11,16 @@ class XlsxPatchTest < Minitest::Test
     @patch = IronCalc::XlsxPatch.new(@bytes, "en", "UTC", "en")
   end
 
-  def saved
-    IronCalc.load_from_xlsx_bytes(@patch.to_xlsx_bytes, "", "en", "UTC", "en")
-  end
+  def load(bytes) = IronCalc.load_from_xlsx_bytes(bytes, "", "en", "UTC", "en")
+
+  def saved = load(@patch.to_xlsx_bytes)
 
   def area(sheet, row, column, width, height)
     {sheet:, row:, column:, width:, height:}
   end
 
   def test_reads_like_a_model
-    model = IronCalc.load_from_xlsx_bytes(@bytes, "", "en", "UTC", "en").tap(&:evaluate)
+    model = load(@bytes).tap(&:evaluate)
     readers = IronCalc::XlsxPatch.public_instance_methods(false).grep(/\Aget_|defined_names/)
     readers.each do |name|
       arguments = [INPUT, 2, 3].first(model.method(name).arity)
@@ -33,8 +33,11 @@ class XlsxPatchTest < Minitest::Test
     @patch.update_cell_with_text(INPUT, 3, 1, "123")
     @patch.update_cell_with_bool(TOTAL, 12, 3, true)
     @patch.range_clear_contents(area(INPUT, 2, 2, 1, 1))
-    values = [[INPUT, 3, 2], [INPUT, 3, 1], [TOTAL, 12, 3], [INPUT, 2, 2]].map { saved.get_cell_value_by_index(*_1) }
-    assert_equal [250.0, "123", true, nil], values
+    model = saved
+    assert_equal 250.0, model.get_cell_value_by_index(INPUT, 3, 2)
+    assert_equal "123", model.get_cell_value_by_index(INPUT, 3, 1)
+    assert_equal true, model.get_cell_value_by_index(TOTAL, 12, 3)
+    assert_nil model.get_cell_value_by_index(INPUT, 2, 2)
   end
 
   def test_formulas_use_the_changes_after_evaluate
