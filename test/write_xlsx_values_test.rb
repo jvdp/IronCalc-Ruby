@@ -212,39 +212,57 @@ class WriteXlsxValuesTest < Minitest::Test
   end
 
   # Writing into the file and loading it gives what the engine has after loading
-  # it and setting the same values, but for the quote prefix that it drops from
-  # the style of a text cell that becomes a number. Cells inside an array formula
-  # or a merged range are left out.
+  # it and setting the same values.
   def test_gives_what_the_engine_gives_on_its_own_test_workbooks
     dir = FixturesHelper.dir or skip "engine fixtures not available"
     written = Dir[File.join(dir, "**", "*.xlsx")].count do |path|
       bytes = File.binread(path)
       model = load(bytes)
-      taken = model.get_worksheets_properties.each_index.to_h { |sheet| [sheet, array_ranges(bytes, sheet) + merged_ranges(model, sheet)] }
-      free = ->(sheet, row, column) { taken[sheet].none? { |rows, columns| rows.cover?(row) && columns.cover?(column) } }
-      cells = model.get_all_cells.map { _1.values_at(:index, :row, :column) }
-      plain = cells.select { |at| free.call(*at) && !model.get_cell_formula(*at) && %i[number text].include?(model.get_cell_type(*at)) }
-      next if plain.empty?
-      sheet, row, column = plain.last
-      # Three that are there, one at the end of a row, and one in a new row.
-      places = [plain.first, plain[plain.size / 2], plain.last, [sheet, row, column + 200], [sheet, 60_000, column]].uniq.select { free.call(*_1) }
-      changes = places.each_with_index.map { |at, index| [*at, 1000 + index] }
+      changes = cells_to_write(bytes, model).zip(1000..).map { |cell, value| [*cell, value] }
       changes.each { model.update_cell_with_number(*_1) }
       out = load(write(bytes, *changes))
-      (cells + places).uniq.each do |at|
-        next if model.get_cell_formula(*at)
-        expected, actual = [model, out].map { [_1.get_cell_value_by_index(*at), _1.get_style_for_cell(*at).except(:quote_prefix)] }
-        assert_equal expected, actual, "#{path} #{at}"
+      cells_without_formula(model).each do |cell|
+        assert_equal value_and_style(model, cell), value_and_style(out, cell), "#{path} #{cell}"
       end
+      changes.any?
     end
     assert_operator written, :>, 200
   end
 
-  # As rows and columns.
+  # Three that hold a number or text, one at the end of a row, and one in a new
+  # row, each as [sheet, row, column].
+  def cells_to_write(bytes, model)
+    covered = covered_cells(bytes, model)
+    filled = cells_without_formula(model).select { %i[number text].include?(model.get_cell_type(*_1)) } - covered
+    return [] if filled.empty?
+    sheet, row, column = filled.last
+    cells = [filled.first, filled[filled.size / 2], filled.last, [sheet, row, column + 200], [sheet, 60_000, column]]
+    cells.uniq - covered
+  end
+
+  def cells_without_formula(model)
+    cells = model.get_all_cells.map { _1.values_at(:index, :row, :column) }
+    cells.reject { model.get_cell_formula(*_1) }
+  end
+
+  # The engine drops the quote prefix from the style of text that becomes a number.
+  def value_and_style(model, cell)
+    [model.get_cell_value_by_index(*cell), model.get_style_for_cell(*cell).except(:quote_prefix)]
+  end
+
+  # The cells inside an array formula or a merged range.
+  def covered_cells(bytes, model)
+    model.get_worksheets_properties.each_index.flat_map do |sheet|
+      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet)
+      ranges.flat_map { |rows, columns| [sheet].product([*rows], [*columns]) }
+    end
+  end
+
   def array_ranges(bytes, sheet)
     file = IronCalc.inspect_xlsx(bytes)[:sheets][sheet][:file]
-    content(bytes, file).scan(/<f t="array"[^>]* ref="([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?"/).map do |c1, r1, c2, r2|
-      [r1.to_i..(r2 || r1).to_i, IronCalc.column_to_number(c1)..IronCalc.column_to_number(c2 || c1)]
+    content(bytes, file).scan(/<f t="array"[^>]* ref="([^"]+)"/).map do |(range)|
+      first, last = range.split(":").values_at(0, -1).map { IronCalc.parse_reference_a1(_1) }
+      [first[:row]..last[:row], first[:column]..last[:column]]
     end
   end
 
