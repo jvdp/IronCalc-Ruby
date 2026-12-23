@@ -24,7 +24,7 @@ pub(crate) enum Value {
 pub(crate) type Values<'a> = BTreeMap<i32, RowValues<'a>>;
 type RowValues<'a> = BTreeMap<i32, &'a Value>;
 type Position = (i32, i32);
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The XML of a sheet with these values in it.
 pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {

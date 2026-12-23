@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::error::Error;
 use std::io::{Cursor, Write};
 
 use serde::Deserialize;
@@ -7,10 +6,8 @@ use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
-use crate::xlsx_sheet::{write_values, Value, Values};
+use crate::xlsx_sheet::{write_values, Result, Value, Values};
 use crate::xml::{Edit, Tags};
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Deserialize)]
 pub(crate) struct Cell {
