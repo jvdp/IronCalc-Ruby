@@ -103,9 +103,9 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `xlsx_refusals.rs` — the cells `write_xlsx_values` refuses to fill in, judged from the file itself.
   - `xlsx_sheet.rs` — writes values into the XML of one sheet.
   - `xml.rs` — going through the tags of some XML and replacing pieces of it.
-- **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
-- **`lib/ironcalc/xlsx_patch.rb`** — `XlsxPatch`: a `Model` plus the changed values, saved with `write_xlsx_values`. It changes values only; formulas, styles, rows or sheets would need a different way of saving, which is the maintainer's call.
+- **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb` and `xlsx_patch.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
+- **`lib/ironcalc/xlsx_patch.rb`** — `XlsxPatch`: a `Model` plus the changed values, saved with `write_xlsx_values`. It changes values only; formulas, styles, rows or sheets would need a different way of saving, which is the maintainer's call.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.
 
 **Coordinates everywhere:** `sheet` is a 0-based `u32`; `row`/`column` are 1-based.
