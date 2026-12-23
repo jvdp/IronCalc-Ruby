@@ -88,8 +88,9 @@ fn read_sheet(xml: &str, values: &Values) -> Result<Sheet> {
             ("sheetData", false) => sheet.start_of_rows = start..end,
             ("sheetData", true) => sheet.end_of_rows = start,
             ("row", false) => {
+                let number = row_number(&tag, at.0).ok_or("its rows aren't numbered in order")?;
                 let row = Row {
-                    number: row_number(&tag, at)?,
+                    number,
                     start_tag: start..end,
                     style: tag.attribute("s").filter(|_| tag.is_true("customFormat")),
                 };
@@ -97,7 +98,7 @@ fn read_sheet(xml: &str, values: &Values) -> Result<Sheet> {
                 sheet.rows.insert(row.number, row);
             }
             ("c", false) => {
-                at = cell_position(&tag, at)?;
+                at = cell_position(&tag, at).ok_or("its cells aren't numbered in order")?;
                 start_of_cell = start;
             }
             ("c", true) if values.contains_key(&at.0) => {
@@ -110,25 +111,21 @@ fn read_sheet(xml: &str, values: &Values) -> Result<Sheet> {
 }
 
 /// A row without a number comes right after the one before it.
-fn row_number(row: &Tag, before: Position) -> Result<i32> {
-    let number = row.attribute("r");
-    let number = number.map_or(before.0 + 1, |r| r.parse().unwrap_or(0));
-    match number > before.0 {
-        true => Ok(number),
-        false => Err("its rows aren't numbered in order".into()),
-    }
+fn row_number(row: &Tag, before: i32) -> Option<i32> {
+    let number = match row.attribute("r") {
+        Some(number) => number.parse().ok()?,
+        None => before + 1,
+    };
+    Some(number).filter(|number| *number > before)
 }
 
 /// A cell without a position comes right after the one before it.
-fn cell_position(cell: &Tag, before: Position) -> Result<Position> {
+fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
     let position = match cell.attribute("r") {
-        Some(name) => parse_reference_a1(&name).map_or((0, 0), |r| (r.row, r.column)),
+        Some(name) => parse_reference_a1(&name).map(|r| (r.row, r.column))?,
         None => (before.0, before.1 + 1),
     };
-    match position.0 == before.0 && position > before {
-        true => Ok(position),
-        false => Err("its cells aren't numbered in order".into()),
-    }
+    Some(position).filter(|position| position.0 == before.0 && *position > before)
 }
 
 fn column_style(col: &Tag) -> Option<(i32, i32, String)> {
