@@ -25,9 +25,9 @@ pub(crate) fn check(
 }
 
 fn check_cell(cell: Position, sheet: &Sheet, headers: &[Area], locked: &[bool]) -> Result<()> {
-    let in_merged = covers(&sheet.merged, cell);
-    let in_array = covers(&sheet.arrays, cell);
-    let in_header = headers.iter().any(|header| contains(header, cell));
+    let in_merged = sheet.merged.iter().any(|area| area.covers(cell));
+    let in_array = sheet.arrays.iter().any(|area| area.covers(cell));
+    let in_header = headers.iter().any(|area| area.contains(cell));
     let is_locked = sheet.is_protected && locked.get(sheet.style(cell)).copied().unwrap_or(true);
     let problems = [
         (sheet.holds_formula(cell), "holds a formula"),
@@ -40,16 +40,6 @@ fn check_cell(cell: Position, sheet: &Sheet, headers: &[Area], locked: &[bool]) 
         Some((_, problem)) => Err(format!("{} {problem}", cell_name(cell)).into()),
         None => Ok(()),
     }
-}
-
-/// Whether the cell is in one of the areas, but isn't the first cell of it.
-fn covers(areas: &[Area], cell: Position) -> bool {
-    let mut others = areas.iter().filter(|(first, _)| *first != cell);
-    others.any(|area| contains(area, cell))
-}
-
-fn contains((first, last): &Area, cell: Position) -> bool {
-    (first.0..=last.0).contains(&cell.0) && (first.1..=last.1).contains(&cell.1)
 }
 
 #[derive(Deserialize)]
@@ -71,9 +61,10 @@ fn table_headers(archive: &mut Archive, sheet_file: &str) -> Result<Vec<Area>> {
 }
 
 fn header(table: &Table) -> Result<Area> {
-    let (first, last) = parse_area(&table.range).ok_or("it has a table without a range")?;
-    let last_row = first.0 + table.header_rows.unwrap_or(1) - 1;
-    Ok((first, (last_row, last.1)))
+    let mut area = parse_area(&table.range).ok_or("it has a table without a range")?;
+    let first = *area.rows.start();
+    area.rows = first..=first + table.header_rows.unwrap_or(1) - 1;
+    Ok(area)
 }
 
 #[derive(Deserialize)]

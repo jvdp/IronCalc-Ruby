@@ -25,9 +25,23 @@ pub(crate) type Values<'a> = BTreeMap<i32, RowValues<'a>>;
 type RowValues<'a> = BTreeMap<i32, &'a Value>;
 /// A row and a column.
 pub(crate) type Position = (i32, i32);
-/// The first and the last cell of a range.
-pub(crate) type Area = (Position, Position);
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+pub(crate) struct Area {
+    pub(crate) rows: RangeInclusive<i32>,
+    pub(crate) columns: RangeInclusive<i32>,
+}
+
+impl Area {
+    pub(crate) fn contains(&self, (row, column): Position) -> bool {
+        self.rows.contains(&row) && self.columns.contains(&column)
+    }
+
+    /// Whether it contains the cell, but doesn't start with it.
+    pub(crate) fn covers(&self, cell: Position) -> bool {
+        self.contains(cell) && cell != (*self.rows.start(), *self.columns.start())
+    }
+}
 
 /// The XML of a sheet with these values in it.
 pub(crate) fn write_values(sheet: &Sheet, values: Values) -> Result<String> {
@@ -143,7 +157,11 @@ fn parse_position(name: &str) -> Option<Position> {
 
 pub(crate) fn parse_area(range: &str) -> Option<Area> {
     let (first, last) = range.split_once(':').unwrap_or((range, range));
-    Some((parse_position(first)?, parse_position(last)?))
+    let (first, last) = (parse_position(first)?, parse_position(last)?);
+    Some(Area {
+        rows: first.0..=last.0,
+        columns: first.1..=last.1,
+    })
 }
 
 fn area(tag: &Tag) -> Option<Area> {
