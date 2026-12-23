@@ -53,8 +53,7 @@ module IronCalc
       nil
     end
 
-    # Every reason why the changes can't be saved, such as
-    # +"Sheet1: C2 holds a formula"+.
+    # Why the changes can't be saved, as {IronCalc.check_xlsx_values} lists it.
     #
     # @return [Array<String>] empty if they can be saved
     def check = IronCalc.check_xlsx_values(@xlsx_bytes, changed_cells)

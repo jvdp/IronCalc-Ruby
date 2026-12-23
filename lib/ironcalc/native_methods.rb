@@ -187,8 +187,9 @@ module IronCalc
 
   # @!method check_xlsx_values(xlsx_bytes, cells)
   #   @!scope class
-  #   Every reason why {.write_xlsx_values} would refuse these cells, such as
-  #   +"Sheet1: C2 holds a formula"+. Use it to show someone all of them at once.
+  #   Why {.write_xlsx_values} would refuse these cells, with one reason for each
+  #   cell, such as +"Sheet1: C2 holds a formula"+. Use it to show someone all of
+  #   them at once.
   #   @param xlsx_bytes [String] the content of the xlsx file
   #   @param cells [Array<Hash>] as for {.write_xlsx_values}
   #   @return [Array<String>] empty if all cells can be filled in
