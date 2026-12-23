@@ -209,10 +209,13 @@ module IronCalc
   #     ])
   #     File.binwrite("out.xlsx", xlsx_bytes)
   #
-  #   A cell keeps its style; a new one takes that of its row or column. The
-  #   results of formulas aren't updated: Excel recalculates them when it opens
-  #   the file, but other programs, such as LibreOffice, can show the old ones.
-  #   A pivot table keeps its old numbers until it's refreshed.
+  #   A cell keeps its style; a new one takes that of its row or column. A pivot
+  #   table keeps its old numbers until it's refreshed.
+  #
+  #   The file no longer has the results of its formulas, as they can be wrong
+  #   now. Spreadsheet programs calculate them when they open it, but a preview
+  #   can show empty cells. To read the results in Ruby, use {XlsxPatch}, or load
+  #   the file and call {Model#evaluate}.
   #
   #   @param xlsx_bytes [String] the content of the xlsx file
   #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+. +sheet+ is

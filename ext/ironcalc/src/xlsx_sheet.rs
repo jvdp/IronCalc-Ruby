@@ -134,7 +134,7 @@ pub(crate) fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>>
 }
 
 /// A row without a number comes right after the one before it.
-fn row_number(row: &Tag, before: i32) -> Option<i32> {
+pub(crate) fn row_number(row: &Tag, before: i32) -> Option<i32> {
     let number = match row.attribute("r") {
         Some(number) => number.parse().ok()?,
         None => before + 1,
@@ -143,7 +143,7 @@ fn row_number(row: &Tag, before: i32) -> Option<i32> {
 }
 
 /// A cell without a position comes right after the one before it.
-fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
+pub(crate) fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
     let position = match cell.attribute("r") {
         Some(name) => parse_position(&name)?,
         None => (before.0, before.1 + 1),
@@ -165,7 +165,7 @@ pub(crate) fn parse_area(range: &str) -> Option<Area> {
 }
 
 /// The area of a tag, unless it is a single cell: that can't cover others.
-fn area(tag: &Tag) -> Option<Area> {
+pub(crate) fn area(tag: &Tag) -> Option<Area> {
     let area = parse_area(&tag.attribute("ref")?);
     area.filter(|area| {
         area.rows.start() < area.rows.end() || area.columns.start() < area.columns.end()

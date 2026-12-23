@@ -7,6 +7,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_refusals;
+use crate::xlsx_results::without_results;
 use crate::xlsx_sheet::{read_sheet, write_values, Result, Value, Values};
 use crate::xml::{Edit, Tags};
 
@@ -57,6 +58,14 @@ fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
         changes.files.insert(sheet.file.clone(), xml);
     }
     if !changes.files.is_empty() {
+        for sheet in &inspection.sheets {
+            let xml = match changes.files.remove(&sheet.file) {
+                Some(xml) => xml,
+                None => read(&mut archive, &sheet.file)?,
+            };
+            let xml = without_results(&xml).map_err(|e| format!("{}: {e}", sheet.name))?;
+            changes.files.insert(sheet.file.clone(), xml);
+        }
         let xml = read(&mut archive, WORKBOOK)?;
         let xml = recalculate_on_load(&xml)?;
         changes.files.insert(WORKBOOK.to_string(), xml);

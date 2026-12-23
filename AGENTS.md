@@ -101,6 +101,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `xlsx_package.rs` — `inspect_xlsx`: the files and sheets in an xlsx, read without the engine.
   - `xlsx_writer.rs` — `write_xlsx_values`: copies the xlsx with the changed sheets in it.
   - `xlsx_refusals.rs` — the cells `write_xlsx_values` refuses to fill in, judged from the file itself.
+  - `xlsx_results.rs` — leaves out the results of formulas. Write an empty `<v>`: Euro-Office and ONLYOFFICE take an empty text (`t="str"`) for the result.
   - `xlsx_sheet.rs` — writes values into the XML of one sheet.
   - `xml.rs` — going through the tags of some XML and replacing pieces of it.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb` and `xlsx_patch.rb`.

@@ -10,8 +10,8 @@ module IronCalc
   #   File.binwrite("out.xlsx", patch.to_xlsx_bytes)
   #
   # The methods it shares with {Model} work the same, except that it calculates
-  # the workbook when it's made. The file gets the changed values but not the
-  # new results of formulas, as with {IronCalc.write_xlsx_values}.
+  # the workbook when it's made. The file gets the changed values but no
+  # results of formulas, as with {IronCalc.write_xlsx_values}.
   #
   # A change that {#check} reports can't be undone: start again with a new patch.
   class XlsxPatch
