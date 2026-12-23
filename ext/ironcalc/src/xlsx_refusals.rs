@@ -26,7 +26,9 @@ pub(crate) fn problems(
             let cell = (*row, *column);
             let problem = value_problem(value)
                 .or_else(|| cell_problem(cell, sheet, &headers, &pivots, &locked));
-            problems.extend(problem.map(|problem| format!("{} {problem}", cell_name(cell))));
+            if let Some(problem) = problem {
+                problems.push(format!("{} {problem}", cell_name(cell)));
+            }
         }
     }
     Ok(problems)
