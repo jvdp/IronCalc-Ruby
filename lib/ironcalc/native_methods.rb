@@ -197,12 +197,14 @@ module IronCalc
   #     ])
   #
   #   A cell keeps its style; a new one takes that of its row or column. The
-  #   results of formulas aren't updated in the file, but a spreadsheet
-  #   application recalculates them when it opens it.
+  #   results of formulas aren't updated: Excel recalculates them when it opens
+  #   the file, but other programs, such as LibreOffice, can show the old ones.
   #
   #   @param bytes [String] binary xlsx bytes
-  #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+, the value
-  #     being a number, text, a boolean, or nil to clear the cell
+  #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+. +sheet+ is
+  #     the position in the +sheets+ of {.inspect_xlsx}, from 0; rows and columns
+  #     count from 1. The value is a number, text, a boolean, or nil to clear the
+  #     cell; a date is Excel's number for it, such as 46023 for 2026-01-01.
   #   @return [String] binary xlsx bytes
   #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, or if
   #     the file can't be written to

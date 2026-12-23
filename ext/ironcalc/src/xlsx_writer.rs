@@ -39,7 +39,7 @@ type Values<'a> = BTreeMap<Position, &'a Value>;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The xlsx with these values in it. Everything else stays as it is, except
-/// that a spreadsheet application recalculates the workbook when it opens it.
+/// that Excel recalculates the workbook when it opens it.
 pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     let inspection = inspect(package)?;
     if let Some(problem) = inspection.problems.into_iter().next() {
@@ -226,7 +226,8 @@ fn write_values(xml: &str, mut values: Values) -> Result<String> {
                     edit.insert(start, &new_cells(before, &styles, &prefix));
                     if let Some(value) = values.remove(&position) {
                         let end = end_of(&mut reader, &e, is_empty)?;
-                        if xml[start..end].contains(&format!("<{prefix}f")) {
+                        let formula = [">", " ", "/"].map(|end| format!("<{prefix}f{end}"));
+                        if formula.iter().any(|f| xml[start..end].contains(f)) {
                             return Err(format!("{} holds a formula", name(position)).into());
                         }
                         let tag = without(&e, &["t", "vm"]);
@@ -254,8 +255,8 @@ fn write_values(xml: &str, mut values: Values) -> Result<String> {
     }
 }
 
-/// The name of a sheet's own tag, or nothing for a tag of something else in it,
-/// such as the `<xdr:row>` of a form control.
+/// The name of a sheet's or workbook's own tag, or nothing for a tag of
+/// something else in it, such as the `<xdr:row>` of a form control.
 fn unprefixed<'a>(tag: &'a str, prefix: &str) -> &'a str {
     let name = tag.strip_prefix(prefix).unwrap_or_default();
     if name.contains(':') {
@@ -370,7 +371,8 @@ const BEFORE_CALC_PR: [&str; 4] = [
 fn recalculate_on_load(xml: &str) -> Result<String> {
     let mut reader = Reader::from_str(xml);
     let mut edit = Edit::new(xml);
-    let (mut place, mut tag) = (0, String::new());
+    let mut prefix = String::new();
+    let mut place = None;
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event()?;
@@ -381,20 +383,22 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
             ">"
         };
         match event {
-            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "calcPr" => {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "workbook" => {
+                prefix = e.name().0.replace("workbook", "");
+            }
+            Event::Start(e) | Event::Empty(e) if unprefixed(e.name().0, &prefix) == "calcPr" => {
                 let tag = without(&e, &["fullCalcOnLoad"]);
                 edit.replace(start..end, &format!("<{tag} fullCalcOnLoad=\"1\"{close}"));
                 return Ok(edit.finish());
             }
             Event::Start(e) | Event::Empty(e)
-                if BEFORE_CALC_PR.contains(&e.local_name().as_ref()) =>
+                if BEFORE_CALC_PR.contains(&unprefixed(e.name().0, &prefix)) =>
             {
-                place = end_of(&mut reader, &e, close == "/>")?;
-                tag = e.name().0.replace(e.local_name().as_ref(), "calcPr");
+                place = Some(end_of(&mut reader, &e, close == "/>")?);
             }
-            Event::Eof if tag.is_empty() => return Err("the workbook has no sheets".into()),
             Event::Eof => {
-                edit.insert(place, &format!("<{tag} fullCalcOnLoad=\"1\"/>"));
+                let place = place.ok_or("the workbook has no sheets")?;
+                edit.insert(place, &format!("<{prefix}calcPr fullCalcOnLoad=\"1\"/>"));
                 return Ok(edit.finish());
             }
             _ => {}

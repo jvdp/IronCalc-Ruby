@@ -67,6 +67,26 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_equal '<c r="A9"><v>5</v></c>', cell(out, SHEET2, "A9")
   end
 
+  def test_a_new_cell_takes_the_style_of_its_row_or_column
+    parts = XlsxBuilder.parts
+    parts[SHEET2] = parts[SHEET2].sub('<row r="2">', '<row r="2" s="1" customFormat="1">').sub('<row r="3">', '<row r="5" s="1">').gsub(/r="([AC])3"/, 'r="\15"')
+    out = write(XlsxBuilder.zip(parts), [INPUT, 5, 6, 1], [TOTAL, 2, 5, 2], [TOTAL, 4, 5, 3], [TOTAL, 5, 5, 4])
+    assert_equal '<c r="F5" s="3"><v>1</v></c>', cell(out, SHEET1, "F5"), "its column has a style"
+    assert_equal '<c r="E2" s="1"><v>2</v></c>', cell(out, SHEET2, "E2"), "its row has a style"
+    assert_equal '<c r="E4"><v>3</v></c>', cell(out, SHEET2, "E4"), "the row before has a style"
+    assert_equal '<c r="E5"><v>4</v></c>', cell(out, SHEET2, "E5"), "its row has a style that isn't applied"
+  end
+
+  # Value metadata, such as an error's, belongs to the value it came with.
+  def test_replaces_formatted_text_and_a_value_with_metadata
+    rich = '<is><r><rPr><rFont val="Calibri"/><family val="2"/></rPr><t>rich</t></r></is>'
+    parts = XlsxBuilder.parts
+    parts[SHEET2] = parts[SHEET2].sub('<c r="A2" s="1"><v>2</v></c>', %(<c r="A2" s="1" t="inlineStr">#{rich}</c>)).sub('<c r="B2" s="1"><v>3</v></c>', '<c r="B2" t="e" vm="1"><v>#VALUE!</v></c>')
+    out = write(XlsxBuilder.zip(parts), [TOTAL, 2, 1, 5], [TOTAL, 2, 2, 6])
+    assert_equal '<c r="A2" s="1"><v>5</v></c>', cell(out, SHEET2, "A2")
+    assert_equal '<c r="B2"><v>6</v></c>', cell(out, SHEET2, "B2")
+  end
+
   def test_an_empty_row_and_an_empty_sheet
     parts = XlsxBuilder.parts(input_rows: '<row r="6" ht="20" customHeight="1"/>')
     parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData/>")
@@ -102,6 +122,10 @@ class WriteXlsxValuesTest < Minitest::Test
     parts[WORKBOOK] = parts[WORKBOOK].sub(%r{<definedNames>.*</definedNames>}m, "<definedNames/>")
     out = write(XlsxBuilder.zip(parts), [INPUT, 3, 2, 250])
     assert_includes content(out, WORKBOOK), '<definedNames/><calcPr fullCalcOnLoad="1"/><oleSize'
+
+    extension = '<extLst><ext xmlns:x14="urn:x"><x14:definedNames/><x14:calcPr/></ext></extLst>'
+    out = write(workbook(calc_pr: extension), [INPUT, 3, 2, 250])
+    assert_includes content(out, WORKBOOK), "</definedNames><calcPr fullCalcOnLoad=\"1\"/>#{extension}</workbook>"
   end
 
   # As some .NET libraries write it.
