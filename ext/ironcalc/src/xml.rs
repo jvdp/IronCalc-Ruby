@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::{DeError, Reader, XmlVersion};
 use serde::de::DeserializeOwned;
 
@@ -12,7 +12,9 @@ pub(crate) struct Tags<'a> {
 }
 
 pub(crate) struct Tag<'a> {
-    event: Event<'a>,
+    /// The name and the attributes. An end tag has only a name.
+    content: BytesStart<'a>,
+    pub(crate) is_end: bool,
     /// Where it is in the XML.
     pub(crate) range: Range<usize>,
     /// Whether it is written as `<a/>`.
@@ -40,36 +42,33 @@ impl<'a> Iterator for Tags<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let start = self.reader.buffer_position() as usize;
-            let event = match self.reader.read_event() {
+            let (content, is_end) = match self.reader.read_event() {
                 Ok(Event::Eof) => return None,
-                Ok(event @ (Event::Start(_) | Event::End(_))) => event,
+                Ok(Event::Start(tag)) => (tag, false),
+                Ok(Event::End(tag)) => (BytesStart::new(tag.name().0.to_string()), true),
                 Ok(_) => continue,
                 Err(error) => return Some(Err(error.into())),
             };
             let range = start..self.reader.buffer_position() as usize;
             let text = &self.xml[range.clone()];
-            let mut tag = Tag {
-                event,
-                range,
-                is_empty: text.ends_with("/>"),
-                prefix: "",
-            };
-            tag.prefix = self.prefix.get_or_insert_with(|| {
-                let length = tag.full_name().find(':').map_or(0, |colon| colon + 1);
+            let prefix = self.prefix.get_or_insert_with(|| {
+                let length = content.name().0.find(':').map_or(0, |colon| colon + 1);
                 &text[1..1 + length]
             });
-            return Some(Ok(tag));
+            return Some(Ok(Tag {
+                content,
+                is_end,
+                range,
+                is_empty: text.ends_with("/>"),
+                prefix,
+            }));
         }
     }
 }
 
 impl Tag<'_> {
     fn full_name(&self) -> &str {
-        match &self.event {
-            Event::Start(tag) => tag.name().0,
-            Event::End(tag) => tag.name().0,
-            _ => "",
-        }
+        self.content.name().0
     }
 
     /// The name without the prefix, or nothing for a tag with another prefix, such
@@ -81,32 +80,19 @@ impl Tag<'_> {
 
     /// The name without the prefix, whatever that is.
     pub(crate) fn local_name(&self) -> &str {
-        let name = self.full_name();
-        name.split_once(':').map_or(name, |(_, name)| name)
-    }
-
-    pub(crate) fn is_end(&self) -> bool {
-        matches!(self.event, Event::End(_))
+        self.content.local_name().into_inner()
     }
 
     pub(crate) fn attribute(&self, name: &str) -> Option<String> {
-        let Event::Start(tag) = &self.event else {
-            return None;
-        };
-        let attribute = tag.try_get_attribute(name).ok()??;
+        let attribute = self.content.try_get_attribute(name).ok()??;
         Some(attribute.value.into_owned())
     }
 
     /// The attributes by their names without a prefix. Two with the same name are
     /// an error.
     pub(crate) fn attributes<T: DeserializeOwned>(&self) -> Result<T, DeError> {
-        let Event::Start(tag) = &self.event else {
-            return Err(DeError::Custom("an end tag has no attributes".to_string()));
-        };
-        T::deserialize(
-            tag.attributes()
-                .into_map_access(XmlVersion::Implicit1_0, ""),
-        )
+        let attributes = self.content.attributes();
+        T::deserialize(attributes.into_map_access(XmlVersion::Implicit1_0, ""))
     }
 
     pub(crate) fn is_true(&self, attribute: &str) -> bool {
@@ -116,10 +102,7 @@ impl Tag<'_> {
 
     /// The inside of the tag without some of its attributes.
     pub(crate) fn without(&self, dropped: &[&str]) -> String {
-        let Event::Start(tag) = &self.event else {
-            return String::new();
-        };
-        let kept = tag.attributes().flatten();
+        let kept = self.content.attributes().flatten();
         let kept = kept.filter(|a| !dropped.contains(&a.key.0));
         let kept = kept.map(|a| format!(r#" {}="{}""#, a.key.0, a.value.replace('"', "&quot;")));
         self.full_name().to_string() + &kept.collect::<String>()

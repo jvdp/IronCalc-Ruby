@@ -75,7 +75,7 @@ fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>> {
         let Range { start, end } = tag.range;
         // An edit can't go back to a dimension after the rows.
         let has_rows = sheet.start_of_rows.is_some();
-        match (tag.name(), tag.is_end()) {
+        match (tag.name(), tag.is_end) {
             ("worksheet", false) => sheet.prefix = tag.prefix,
             ("dimension", false) if !has_rows => sheet.dimension = start..end,
             ("dimension", true) if !has_rows => sheet.dimension.end = end,

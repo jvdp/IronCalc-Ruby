@@ -110,7 +110,7 @@ fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeErr
     let mut found = Vec::new();
     for tag in Tags::new(xml) {
         let tag = tag?;
-        if tag.local_name() == name && !tag.is_end() {
+        if tag.local_name() == name && !tag.is_end {
             found.push(tag.attributes()?);
         }
     }
