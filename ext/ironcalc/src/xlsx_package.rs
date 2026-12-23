@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Cursor};
+use std::io::{self, Cursor};
 
-use quick_xml::events::Event;
-use quick_xml::{DeError, Reader, XmlVersion};
+use quick_xml::DeError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zip::result::ZipResult;
 use zip::ZipArchive;
+
+use crate::xml::Tags;
 
 pub(crate) const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
@@ -86,32 +87,34 @@ struct Relationship {
     target: String,
 }
 
+pub(crate) fn read(archive: &mut Archive, file: &str) -> Result<String, String> {
+    let zipped = archive.by_name(file).map_err(|e| format!("{file}: {e}"))?;
+    let xml = io::read_to_string(zipped).map_err(|e| format!("{file}: {e}"))?;
+    Ok(xml.trim_start_matches('\u{feff}').to_string())
+}
+
 fn read_tags<T: DeserializeOwned>(
     archive: &mut Archive,
     file: &str,
-    tag: &str,
+    name: &str,
 ) -> Result<Vec<T>, String> {
-    let zipped = archive.by_name(file).map_err(|e| format!("{file}: {e}"))?;
-    if zipped.size() > MAX_PARSED {
+    let zipped = archive.by_name(file);
+    if zipped.is_ok_and(|zipped| zipped.size() > MAX_PARSED) {
         return Err(format!("{file} is larger than 32 MB"));
     }
-    find_tags(BufReader::new(zipped), tag).map_err(|e| format!("{file}: {e}"))
+    find_tags(&read(archive, file)?, name).map_err(|e| format!("{file}: {e}"))
 }
 
 /// The tags with this name at any depth, as the engine finds them.
-fn find_tags<T: DeserializeOwned>(xml: impl BufRead, tag: &str) -> Result<Vec<T>, DeError> {
-    let mut reader = Reader::from_reader(xml);
+fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
     let mut found = Vec::new();
-    loop {
-        match reader.read_event_into(&mut Vec::new())? {
-            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == tag => {
-                let attributes = e.attributes().into_map_access(XmlVersion::Implicit1_0, "");
-                found.push(T::deserialize(attributes)?);
-            }
-            Event::Eof => return Ok(found),
-            _ => {}
+    for tag in Tags::new(xml) {
+        let tag = tag?;
+        if tag.local_name() == name && !tag.is_end() {
+            found.push(tag.attributes()?);
         }
     }
+    Ok(found)
 }
 
 /// The worksheets in the order the engine loads them. No two share a file, or

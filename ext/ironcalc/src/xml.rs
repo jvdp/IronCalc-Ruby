@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use quick_xml::events::Event;
-use quick_xml::{Error, Reader};
+use quick_xml::{DeError, Reader, XmlVersion};
+use serde::de::DeserializeOwned;
 
 /// The start and end tags in some XML, in order. `<a/>` counts as `<a></a>`.
 pub(crate) struct Tags<'a> {
@@ -30,7 +31,7 @@ impl<'a> Tags<'a> {
 }
 
 impl<'a> Iterator for Tags<'a> {
-    type Item = Result<Tag<'a>, Error>;
+    type Item = Result<Tag<'a>, DeError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -39,7 +40,7 @@ impl<'a> Iterator for Tags<'a> {
                 Ok(Event::Eof) => return None,
                 Ok(event @ (Event::Start(_) | Event::End(_))) => event,
                 Ok(_) => continue,
-                Err(error) => return Some(Err(error)),
+                Err(error) => return Some(Err(error.into())),
             };
             let mut tag = Tag {
                 event,
@@ -72,6 +73,12 @@ impl Tag<'_> {
         name.filter(|name| !name.contains(':')).unwrap_or_default()
     }
 
+    /// The name without the prefix, whatever that is.
+    pub(crate) fn local_name(&self) -> &str {
+        let name = self.full_name();
+        name.split_once(':').map_or(name, |(_, name)| name)
+    }
+
     pub(crate) fn is_end(&self) -> bool {
         matches!(self.event, Event::End(_))
     }
@@ -82,6 +89,18 @@ impl Tag<'_> {
         };
         let attribute = tag.try_get_attribute(name).ok()??;
         Some(attribute.value.into_owned())
+    }
+
+    /// The attributes by their names without a prefix. Two with the same name are
+    /// an error.
+    pub(crate) fn attributes<T: DeserializeOwned>(&self) -> Result<T, DeError> {
+        let Event::Start(tag) = &self.event else {
+            return Err(DeError::Custom("an end tag has no attributes".to_string()));
+        };
+        T::deserialize(
+            tag.attributes()
+                .into_map_access(XmlVersion::Implicit1_0, ""),
+        )
     }
 
     pub(crate) fn is_true(&self, attribute: &str) -> bool {

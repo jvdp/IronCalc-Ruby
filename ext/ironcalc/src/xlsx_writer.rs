@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
-use std::io::{self, Cursor, Write};
+use std::io::{Cursor, Write};
 
 use serde::Deserialize;
 use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::xlsx_package::{inspect, Archive, WORKBOOK};
+use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_sheet::{write_values, Value, Values};
 use crate::xml::{Edit, Tags};
 
@@ -62,11 +62,6 @@ fn check(cell: &Cell) -> Result<()> {
         }
         _ => Ok(()),
     }
-}
-
-fn read(archive: &mut Archive, file: &str) -> Result<String> {
-    let xml = io::read_to_string(archive.by_name(file)?).map_err(|e| format!("{file}: {e}"))?;
-    Ok(xml.trim_start_matches('\u{feff}').to_string())
 }
 
 fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Result<Vec<u8>> {
