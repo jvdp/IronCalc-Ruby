@@ -200,14 +200,9 @@ impl Sheet<'_> {
 
     /// The style of the row or else the column.
     fn new_style(&self, (row, column): Position) -> Option<String> {
-        let row = self
-            .rows
-            .get(&row)
-            .filter(|row| row.is_true("customFormat"));
-        let mut columns = self.column_styles.iter();
-        let column = columns.find(|(columns, _)| columns.contains(&column));
+        let row = self.rows.get(&row).filter(|r| r.is_true("customFormat"));
         let style = row.and_then(|row| row.attribute("s"));
-        style.or(column.map(|(_, style)| style.clone()))
+        style.or(self.column_style(column).cloned())
     }
 
     fn new_row(&self, row: i32, values: RowValues) -> String {
@@ -250,10 +245,15 @@ impl Sheet<'_> {
         before.map_or(row_tag.range.end, |(_, place)| place.end)
     }
 
+    fn column_style(&self, column: i32) -> Option<&String> {
+        let mut columns = self.column_styles.iter();
+        let found = columns.find(|(columns, _)| columns.contains(&column));
+        found.map(|(_, style)| style)
+    }
+
     fn new_cell(&self, cell: Position, value: &Value) -> String {
-        let style = self
-            .new_style(cell)
-            .map_or(String::new(), |s| format!(r#" s="{s}""#));
+        let style = self.new_style(cell);
+        let style = style.map_or(String::new(), |s| format!(r#" s="{s}""#));
         let tag = format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(cell));
         self.cell(&tag, value)
     }
