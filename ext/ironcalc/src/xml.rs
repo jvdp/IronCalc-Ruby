@@ -96,7 +96,7 @@ impl Tag<'_> {
         };
         let kept = tag.attributes().flatten();
         let kept = kept.filter(|a| !dropped.contains(&a.key.0));
-        let kept = kept.map(|a| format!(" {}=\"{}\"", a.key.0, a.value.replace('"', "&quot;")));
+        let kept = kept.map(|a| format!(r#" {}="{}""#, a.key.0, a.value.replace('"', "&quot;")));
         self.full_name().to_string() + &kept.collect::<String>()
     }
 }

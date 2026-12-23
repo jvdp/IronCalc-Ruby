@@ -114,7 +114,7 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
                     ">"
                 };
                 let new = tag.without(&["fullCalcOnLoad"]);
-                edit.replace(&tag.range, &format!("<{new} fullCalcOnLoad=\"1\"{end}"));
+                edit.replace(&tag.range, &format!(r#"<{new} fullCalcOnLoad="1"{end}"#));
                 return Ok(edit.finish());
             }
             (name, true) if BEFORE_CALC_PR.contains(&name) => {
@@ -124,6 +124,6 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
         }
     }
     let (place, prefix) = place.ok_or("the workbook has no sheets")?;
-    edit.insert(place, &format!("<{prefix}calcPr fullCalcOnLoad=\"1\"/>"));
+    edit.insert(place, &format!(r#"<{prefix}calcPr fullCalcOnLoad="1"/>"#));
     Ok(edit.finish())
 }

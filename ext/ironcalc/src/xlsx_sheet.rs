@@ -37,12 +37,12 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let is_empty = edit.open(&sheet.start_of_rows, &format!("{p}sheetData"));
     for (row, values) in values {
         match sheet.rows.get(&row) {
-            Some(tag) => write_row(&mut edit, &sheet, row, tag, values)?,
+            Some(row) => sheet.write_row(&mut edit, row, values)?,
             None => {
                 let cells = values.into_iter();
                 let cells = cells.map(|(column, value)| sheet.new_cell((row, column), value, None));
                 let cells: String = cells.collect();
-                let xml = format!("<{p}row r=\"{row}\">{cells}</{p}row>");
+                let xml = format!(r#"<{p}row r="{row}">{cells}</{p}row>"#);
                 edit.insert(sheet.place_for_row(row), &xml);
             }
         }
@@ -51,40 +51,6 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
         edit.insert(sheet.end_of_rows, &format!("</{p}sheetData>"));
     }
     Ok(edit.finish())
-}
-
-/// Writes values into a row that is there.
-fn write_row(
-    edit: &mut Edit,
-    sheet: &Sheet,
-    row: i32,
-    tag: &Range<usize>,
-    values: BTreeMap<i32, &Value>,
-) -> Result<()> {
-    let old = first_tag(&edit.xml[tag.clone()])?;
-    let style = old.attribute("s").filter(|_| old.is_true("customFormat"));
-    let is_empty = edit.open(tag, &old.without(&["spans"]));
-    for (column, value) in values {
-        let position = (row, column);
-        match sheet.cells.get(&position) {
-            Some(cell) => {
-                let old = &edit.xml[cell.clone()];
-                if Tags::new(old).flatten().any(|tag| tag.name() == "f") {
-                    return Err(format!("{} holds a formula", name(position)).into());
-                }
-                let tag = first_tag(old)?.without(&["t", "vm"]);
-                edit.replace(cell, &cell_xml(&tag, value, &sheet.prefix));
-            }
-            None => {
-                let xml = sheet.new_cell(position, value, style.as_ref());
-                edit.insert(sheet.place_for_cell(position, tag), &xml);
-            }
-        }
-    }
-    if is_empty {
-        edit.insert(tag.end, &format!("</{}row>", sheet.prefix));
-    }
-    Ok(())
 }
 
 fn first_tag(xml: &str) -> Result<Tag<'_>> {
@@ -97,13 +63,19 @@ struct Sheet {
     prefix: String,
     /// The first and last column, and the style, of the `<col>` tags.
     column_styles: Vec<(i32, i32, String)>,
-    /// The start tag of each row.
-    rows: BTreeMap<i32, Range<usize>>,
+    rows: BTreeMap<i32, Row>,
     /// The cells of the rows that get values.
     cells: BTreeMap<Position, Range<usize>>,
     dimension: Range<usize>,
     start_of_rows: Range<usize>,
     end_of_rows: usize,
+}
+
+struct Row {
+    number: i32,
+    start_tag: Range<usize>,
+    /// The style that new cells get.
+    style: Option<String>,
 }
 
 fn read_sheet(xml: &str, values: &Values) -> Result<Sheet> {
@@ -122,8 +94,13 @@ fn read_sheet(xml: &str, values: &Values) -> Result<Sheet> {
             ("sheetData", false) => sheet.start_of_rows = start..end,
             ("sheetData", true) => sheet.end_of_rows = start,
             ("row", false) => {
-                at = (row_number(&tag, at)?, 0);
-                sheet.rows.insert(at.0, start..end);
+                let row = Row {
+                    number: row_number(&tag, at)?,
+                    start_tag: start..end,
+                    style: tag.attribute("s").filter(|_| tag.is_true("customFormat")),
+                };
+                at = (row.number, 0);
+                sheet.rows.insert(row.number, row);
             }
             ("c", false) => {
                 at = cell_position(&tag, at)?;
@@ -166,15 +143,38 @@ fn column_style(col: &Tag) -> Option<(i32, i32, String)> {
 }
 
 impl Sheet {
+    /// Writes values into a row that is there.
+    fn write_row(&self, edit: &mut Edit, row: &Row, values: BTreeMap<i32, &Value>) -> Result<()> {
+        let old = first_tag(&edit.xml[row.start_tag.clone()])?;
+        let is_empty = edit.open(&row.start_tag, &old.without(&["spans"]));
+        for (column, value) in values {
+            let cell = (row.number, column);
+            match self.cells.get(&cell) {
+                Some(place) => {
+                    let new = self.changed_cell(cell, &edit.xml[place.clone()], value)?;
+                    edit.replace(place, &new);
+                }
+                None => {
+                    let new = self.new_cell(cell, value, row.style.as_ref());
+                    edit.insert(self.place_for_cell(cell, row), &new);
+                }
+            }
+        }
+        if is_empty {
+            edit.insert(row.start_tag.end, &format!("</{}row>", self.prefix));
+        }
+        Ok(())
+    }
+
     fn place_for_row(&self, row: i32) -> usize {
         let next = self.rows.range(row..).next();
-        next.map_or(self.end_of_rows, |(_, tag)| tag.start)
+        next.map_or(self.end_of_rows, |(_, row)| row.start_tag.start)
     }
 
     /// Right after the cell before it, or at the start of the row.
-    fn place_for_cell(&self, (row, column): Position, row_tag: &Range<usize>) -> usize {
-        let before = self.cells.range((row, 0)..(row, column)).next_back();
-        before.map_or(row_tag.end, |(_, cell)| cell.end)
+    fn place_for_cell(&self, cell: Position, row: &Row) -> usize {
+        let before = self.cells.range((row.number, 0)..cell).next_back();
+        before.map_or(row.start_tag.end, |(_, cell)| cell.end)
     }
 
     fn column_style(&self, column: i32) -> Option<&String> {
@@ -185,34 +185,42 @@ impl Sheet {
 
     fn new_cell(&self, cell: Position, value: &Value, row_style: Option<&String>) -> String {
         let style = row_style.or(self.column_style(cell.1));
-        let style = style.map_or(String::new(), |s| format!(" s=\"{s}\""));
-        let tag = format!("{}c r=\"{}\"{style}", self.prefix, name(cell));
-        cell_xml(&tag, value, &self.prefix)
+        let style = style.map_or(String::new(), |s| format!(r#" s="{s}""#));
+        let tag = format!(r#"{}c r="{}"{style}"#, self.prefix, name(cell));
+        self.cell(&tag, value)
+    }
+
+    fn changed_cell(&self, cell: Position, old: &str, value: &Value) -> Result<String> {
+        if Tags::new(old).flatten().any(|tag| tag.name() == "f") {
+            return Err(format!("{} holds a formula", name(cell)).into());
+        }
+        let tag = first_tag(old)?.without(&["t", "vm"]);
+        Ok(self.cell(&tag, value))
+    }
+
+    fn cell(&self, tag: &str, value: &Value) -> String {
+        let p = &self.prefix;
+        let plain = |value: &str| format!("<{p}v>{value}</{p}v>");
+        let (kind, content) = match value {
+            Value::Blank => return format!("<{tag}/>"),
+            Value::Bool(value) => (r#" t="b""#, plain(if *value { "1" } else { "0" })),
+            Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
+            // The engine doesn't decode `_xHHHH_` in inline text.
+            Value::Text(text) if encode(text) != *text => {
+                (r#" t="str""#, plain(&escape(&encode(text))))
+            }
+            Value::Text(text) => {
+                let text = format!(r#"<{p}t xml:space="preserve">{}</{p}t>"#, escape(text));
+                (r#" t="inlineStr""#, format!("<{p}is>{text}</{p}is>"))
+            }
+        };
+        format!("<{tag}{kind}>{content}</{p}c>")
     }
 }
 
-fn cell_xml(tag: &str, value: &Value, p: &str) -> String {
-    match value {
-        Value::Blank => format!("<{tag}/>"),
-        Value::Bool(value) => format!("<{tag} t=\"b\"><{p}v>{}</{p}v></{p}c>", u8::from(*value)),
-        Value::Number(value) => {
-            let number = format!("{value:?}");
-            let number = number.trim_end_matches(".0");
-            format!("<{tag}><{p}v>{number}</{p}v></{p}c>")
-        }
-        Value::Text(text) => {
-            let encoded = encode(text);
-            // A literal CR would be read back as LF.
-            let xml = partial_escape(&encoded).replace('\r', "&#13;");
-            // The engine doesn't decode `_xHHHH_` in inline strings.
-            match encoded == *text {
-                true => format!(
-                    "<{tag} t=\"inlineStr\"><{p}is><{p}t xml:space=\"preserve\">{xml}</{p}t></{p}is></{p}c>"
-                ),
-                false => format!("<{tag} t=\"str\"><{p}v>{xml}</{p}v></{p}c>"),
-            }
-        }
-    }
+fn escape(text: &str) -> String {
+    // A literal CR would be read back as LF.
+    partial_escape(text).replace('\r', "&#13;")
 }
 
 /// Writes the characters XML can't hold as Excel's `_xHHHH_`, and the first
