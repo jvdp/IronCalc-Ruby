@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use quick_xml::escape::partial_escape;
 use serde::Deserialize;
@@ -52,8 +52,8 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
 #[derive(Default)]
 struct Sheet<'a> {
     prefix: String,
-    /// The first and last column, and the style, of the `<col>` tags.
-    column_styles: Vec<(i32, i32, String)>,
+    /// The columns and the style of the `<col>` tags.
+    column_styles: Vec<(RangeInclusive<i32>, String)>,
     /// Where each row starts.
     row_starts: BTreeMap<i32, usize>,
     /// The start tags of the rows that get values.
@@ -119,9 +119,9 @@ fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
     Some(position).filter(|position| position.0 == before.0 && *position > before)
 }
 
-fn column_style(col: &Tag) -> Option<(i32, i32, String)> {
+fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
     let number = |name| col.attribute(name)?.parse().ok();
-    Some((number("min")?, number("max")?, col.attribute("style")?))
+    Some((number("min")?..=number("max")?, col.attribute("style")?))
 }
 
 impl Sheet<'_> {
@@ -168,8 +168,8 @@ impl Sheet<'_> {
 
     fn column_style(&self, column: i32) -> Option<&String> {
         let mut columns = self.column_styles.iter();
-        let found = columns.find(|(first, last, _)| (*first..=*last).contains(&column));
-        found.map(|(_, _, style)| style)
+        let found = columns.find(|(columns, _)| columns.contains(&column));
+        found.map(|(_, style)| style)
     }
 
     fn new_cell(&self, cell: Position, value: &Value, row_style: Option<&String>) -> String {
