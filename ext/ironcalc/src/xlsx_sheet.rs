@@ -181,18 +181,20 @@ fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
 }
 
 impl Sheet<'_> {
+    /// The tags of a cell. A new one has none.
+    fn tags(&self, cell: Position) -> impl Iterator<Item = Tag<'_>> {
+        let place = self.cells.get(&cell).cloned().unwrap_or_default();
+        Tags::new(&self.xml[place]).flatten()
+    }
+
     pub(crate) fn holds_formula(&self, cell: Position) -> bool {
-        let xml = self
-            .cells
-            .get(&cell)
-            .map_or("", |place| &self.xml[place.clone()]);
-        Tags::new(xml).flatten().any(|tag| tag.name() == "f")
+        self.tags(cell).any(|tag| tag.name() == "f")
     }
 
     /// The index of the style that a cell has, or gets when it is new.
     pub(crate) fn style(&self, cell: Position) -> usize {
-        let style = match self.cells.get(&cell) {
-            Some(place) => first_tag(&self.xml[place.clone()]).and_then(|c| c.attribute("s")),
+        let style = match self.tags(cell).next() {
+            Some(tag) => tag.attribute("s"),
             None => self.new_style(cell),
         };
         style.and_then(|style| style.parse().ok()).unwrap_or(0)
@@ -218,14 +220,8 @@ impl Sheet<'_> {
         for (column, value) in values {
             let cell = (row, column);
             match self.cells.get(&cell) {
-                Some(place) => {
-                    let new = self.changed_cell(&self.xml[place.clone()], value)?;
-                    edit.replace(place, &new);
-                }
-                None => {
-                    let new = self.new_cell(cell, value);
-                    edit.insert(self.place_for_cell(cell, tag), &new);
-                }
+                Some(place) => edit.replace(place, &self.changed_cell(cell, value)?),
+                None => edit.insert(self.place_for_cell(cell, tag), &self.new_cell(cell, value)),
             }
         }
         if tag.is_empty {
@@ -258,8 +254,8 @@ impl Sheet<'_> {
         self.cell(&tag, value)
     }
 
-    fn changed_cell(&self, old: &str, value: &Value) -> Result<String> {
-        let tag = first_tag(old).ok_or("it has a tag missing")?;
+    fn changed_cell(&self, cell: Position, value: &Value) -> Result<String> {
+        let tag = self.tags(cell).next().ok_or("it has a tag missing")?;
         // The type and the metadata belong to the old value.
         Ok(self.cell(&tag.without(&["t", "vm"]), value))
     }
@@ -302,10 +298,6 @@ fn looks_encoded(text: &str) -> bool {
     text.starts_with(b"_x")
         && text.get(6) == Some(&b'_')
         && text[2..6].iter().all(u8::is_ascii_hexdigit)
-}
-
-fn first_tag(xml: &str) -> Option<Tag<'_>> {
-    Tags::new(xml).next()?.ok()
 }
 
 pub(crate) fn cell_name((row, column): Position) -> String {
