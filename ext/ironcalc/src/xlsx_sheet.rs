@@ -32,7 +32,7 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let Some(start_of_rows) = &sheet.start_of_rows else {
         return Err("it has no place for cells".into());
     };
-    let p = &sheet.prefix;
+    let p = sheet.prefix;
     let mut edit = Edit::new(xml);
     edit.replace(&sheet.dimension, "");
     edit.replace(&start_of_rows.range, &format!("<{p}sheetData>"));
@@ -51,7 +51,7 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
 /// Where things are in the XML of a sheet.
 #[derive(Default)]
 struct Sheet<'a> {
-    prefix: String,
+    prefix: &'a str,
     /// The columns and the style of the `<col>` tags.
     column_styles: Vec<(RangeInclusive<i32>, String)>,
     /// Where each row starts.
@@ -76,7 +76,7 @@ fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>> {
         // An edit can't go back to a dimension after the rows.
         let has_rows = sheet.start_of_rows.is_some();
         match (tag.name(), tag.is_end()) {
-            ("worksheet", false) => sheet.prefix.clone_from(&tag.prefix),
+            ("worksheet", false) => sheet.prefix = tag.prefix,
             ("dimension", false) if !has_rows => sheet.dimension = start..end,
             ("dimension", true) if !has_rows => sheet.dimension.end = end,
             ("col", false) => sheet.column_styles.extend(column_style(&tag)),
@@ -128,7 +128,7 @@ fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
 
 impl Sheet<'_> {
     fn new_row(&self, row: i32, values: RowValues) -> String {
-        let p = &self.prefix;
+        let p = self.prefix;
         let cells = values.into_iter();
         let cells = cells.map(|(column, value)| self.new_cell((row, column), value, None));
         let cells: String = cells.collect();
@@ -192,7 +192,7 @@ impl Sheet<'_> {
     }
 
     fn cell(&self, tag: &str, value: &Value) -> String {
-        let p = &self.prefix;
+        let p = self.prefix;
         let plain = |value: &str| format!("<{p}v>{value}</{p}v>");
         let (kind, content) = match value {
             Value::Blank => return format!("<{tag}/>"),

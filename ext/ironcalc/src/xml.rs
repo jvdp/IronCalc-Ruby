@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 pub(crate) struct Tags<'a> {
     xml: &'a str,
     reader: Reader<&'a [u8]>,
-    prefix: Option<String>,
+    prefix: Option<&'a str>,
 }
 
 pub(crate) struct Tag<'a> {
@@ -19,7 +19,7 @@ pub(crate) struct Tag<'a> {
     pub(crate) is_empty: bool,
     /// The prefix of the first tag. Some programs write one before every tag,
     /// such as `<x:row>`.
-    pub(crate) prefix: String,
+    pub(crate) prefix: &'a str,
 }
 
 impl<'a> Tags<'a> {
@@ -47,17 +47,17 @@ impl<'a> Iterator for Tags<'a> {
                 Err(error) => return Some(Err(error.into())),
             };
             let range = start..self.reader.buffer_position() as usize;
+            let text = &self.xml[range.clone()];
             let mut tag = Tag {
                 event,
-                is_empty: self.xml[range.clone()].ends_with("/>"),
                 range,
-                prefix: String::new(),
+                is_empty: text.ends_with("/>"),
+                prefix: "",
             };
-            let prefix = self.prefix.get_or_insert_with(|| {
-                let prefix = tag.full_name().split_once(':');
-                prefix.map_or(String::new(), |(prefix, _)| format!("{prefix}:"))
+            tag.prefix = self.prefix.get_or_insert_with(|| {
+                let length = tag.full_name().find(':').map_or(0, |colon| colon + 1);
+                &text[1..1 + length]
             });
-            tag.prefix.clone_from(prefix);
             return Some(Ok(tag));
         }
     }
@@ -75,7 +75,7 @@ impl Tag<'_> {
     /// The name without the prefix, or nothing for a tag with another prefix, such
     /// as the `<xdr:row>` of a form control.
     pub(crate) fn name(&self) -> &str {
-        let name = self.full_name().strip_prefix(self.prefix.as_str());
+        let name = self.full_name().strip_prefix(self.prefix);
         name.filter(|name| !name.contains(':')).unwrap_or_default()
     }
 
