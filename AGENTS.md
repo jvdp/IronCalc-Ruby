@@ -10,11 +10,12 @@ Ruby bindings for the **IronCalc** spreadsheet engine (Rust), built with **magnu
 
 **1. No incidental changes.** A diff contains what the task needs and nothing else. Don't reformat, rename, reword or restructure code you are not otherwise changing — no repo-wide `cargo fmt`, no tidying an adjacent comment, no rewriting a paragraph of README that merely sits near the edit. If something unrelated looks wrong, say so instead of fixing it.
 
-**2. Comments must earn their place.** Every word load-bearing; if a comment restates the code, delete it. Be descriptive, present tense, about how things *are* — no chronology, no narrative, no bookkeeping, nothing about what changed or why it was added. Three rules that decide most cases:
+**2. Comments must earn their place.** Every word load-bearing; if a comment restates the code, delete it. Be descriptive, present tense, about how things *are* — no chronology, no narrative, no bookkeeping, nothing about what changed or why it was added. Four rules that decide most cases:
 
 - **API documentation lives in exactly one place.** For anything callable from Ruby that is `lib/ironcalc/native_methods.rb` (native methods) or the inline YARD comment (Ruby-layer methods). **A `///` on a bound Rust function is read by nobody** — magnus does not surface it, unlike pyo3, which is why the Python bindings document on the Rust side and we do not. Writing one duplicates the stub and the two then drift.
-- **Don't explain what IronCalc does.** That is the engine's documentation. Describe engine behaviour only where it makes *our* code look wrong otherwise — the duplicate-`sheet_id` guard, `is_valid_defined_name` taking `&mut self`.
+- **Don't explain what IronCalc or a dependency does.** That is their documentation. Describe engine behaviour only where it makes *our* code look wrong otherwise — the duplicate-`sheet_id` guard, `is_valid_defined_name` taking `&mut self`.
 - **Do document our API contract**, including how a call fails. "Raises if the name is already taken in that scope" is contract, not engine trivia.
+- **Say why and when to use a method**, in words an Excel user knows: "file", not the zip's "entry" or the xlsx's "part".
 
 What survives in `ext/`: section banners, and notes that stop a plausible "fix" — `tt` not `literal` for the arity capture, `#[rustfmt::skip]` on the grouped registrations, symbols interned outside an O(cells) loop.
 
@@ -27,6 +28,10 @@ What survives in `ext/`: section banners, and notes that stop a plausible "fix" 
 **Where fidelity and ergonomics genuinely clash, that is the maintainer's call, not the agent's** — surface the choice rather than deciding it. Existing resolutions are recorded under "Idiomatic-Ruby divergences" below.
 
 The upstream **Python bindings** are a useful cross-check — we should never expose *less* than they do — but they are not the ceiling: exposing more than Python is expected. `rake parity` encodes all of this.
+
+**4. Write as little as possible.** Look in the crates we already depend on before writing a parser or `unsafe`. Handle only what can really happen, and leave out what only a later PR needs. A function reports what is wrong in one way, not through a list, a flag and an error.
+
+**5. Compare with the engine.** Code that works out something the engine also does, such as which file holds a sheet, gets a test that compares the two, on the engine's own test workbooks and on odd ones. Code that reads untrusted files also gets tests that its memory use and output stay small.
 
 ## Build & test
 
@@ -145,7 +150,7 @@ Exposed on both classes: `get_defined_name_list` (also `defined_names`), `new_de
 
 ## Workflow
 
-Changes reach `main` through pull requests, not direct pushes; the one exception is the `prepare version` commit (below). Work on a branch off `main`, keep one logical change per commit, and open a PR for review. Each commit should build and pass `rake test` on its own, so the PR can be reviewed commit by commit. Before opening it, run `rake test`, `STRICT=1 rake parity`, `rake doc` and `standardrb`. Agents commit, push and open PRs only when asked.
+Changes reach `main` through pull requests, not direct pushes; the one exception is the `prepare version` commit (below). Work on a branch off `main`, keep one logical change per commit, and open a PR for review. Each commit should build and pass `rake test` on its own, so the PR can be reviewed commit by commit. Keep a PR small enough to review in one go, around 500 lines, and split a bigger one so that each part is useful by itself. Before opening it, run `rake test`, `STRICT=1 rake parity`, `rake doc` and `standardrb`. Agents commit, push and open PRs only when asked.
 
 ## Release
 
