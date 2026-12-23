@@ -6,48 +6,49 @@ use crate::xlsx_sheet::{cell_name, parse_area, Area, Position, Result, Sheet, Va
 /// The most text a cell can hold, in UTF-16 code units.
 const MAX_TEXT: usize = 32_767;
 
-/// Refuses values that would get lost, that would damage the file, or that
-/// aren't meant to be filled in.
-pub(crate) fn check(
+/// The cells whose value would get lost, would damage the file, or isn't meant
+/// to be filled in, each with the reason.
+pub(crate) fn problems(
     archive: &mut Archive,
     file: &str,
     sheet: &Sheet,
     values: &Values,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let headers = table_headers(archive, file)?;
     let pivots = pivot_tables(archive, file)?;
     let locked = match sheet.is_protected {
         true => locked_styles(archive)?,
         false => Vec::new(),
     };
+    let mut problems = Vec::new();
     for (row, values) in values {
         for (column, value) in values {
             let cell = (*row, *column);
-            check_value(cell, value)?;
-            check_cell(cell, sheet, &headers, &pivots, &locked)?;
+            let problem = value_problem(value)
+                .or_else(|| cell_problem(cell, sheet, &headers, &pivots, &locked));
+            problems.extend(problem.map(|problem| format!("{} {problem}", cell_name(cell))));
         }
     }
-    Ok(())
+    Ok(problems)
 }
 
-fn check_value(cell: Position, value: &Value) -> Result<()> {
-    let problem = match value {
-        Value::Number(number) if !number.is_finite() => format!("can't hold {number}"),
+fn value_problem(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(number) if !number.is_finite() => Some(format!("can't hold {number}")),
         Value::Text(text) if text.encode_utf16().count() > MAX_TEXT => {
-            format!("can't hold more than {MAX_TEXT} characters")
+            Some(format!("can't hold more than {MAX_TEXT} characters"))
         }
-        _ => return Ok(()),
-    };
-    Err(format!("{} {problem}", cell_name(cell)).into())
+        _ => None,
+    }
 }
 
-fn check_cell(
+fn cell_problem(
     cell: Position,
     sheet: &Sheet,
     headers: &[Area],
     pivots: &[Area],
     locked: &[bool],
-) -> Result<()> {
+) -> Option<String> {
     let in_merged = sheet.merged.iter().any(|area| area.covers(cell));
     let in_array = sheet.arrays.iter().any(|area| area.covers(cell));
     let in_header = headers.iter().any(|area| area.contains(cell));
@@ -61,10 +62,8 @@ fn check_cell(
         (in_pivot, "is inside a pivot table"),
         (is_locked, "is locked on a protected sheet"),
     ];
-    match problems.iter().find(|(applies, _)| *applies) {
-        Some((_, problem)) => Err(format!("{} {problem}", cell_name(cell)).into()),
-        None => Ok(()),
-    }
+    let first = problems.iter().find(|(applies, _)| *applies);
+    first.map(|(_, problem)| problem.to_string())
 }
 
 #[derive(Deserialize)]

@@ -185,6 +185,16 @@ module IronCalc
   #   @return [Hash] +{files:, sheets:, problems:}+
   #   @raise [IronCalc::Error] if the bytes aren't a readable zip
 
+  # @!method check_xlsx_values(xlsx_bytes, cells)
+  #   @!scope class
+  #   Every reason why {.write_xlsx_values} would refuse these cells, such as
+  #   +"Sheet1: C2 holds a formula"+. Use it to show someone all of them at once.
+  #   @param xlsx_bytes [String] the content of the xlsx file
+  #   @param cells [Array<Hash>] as for {.write_xlsx_values}
+  #   @return [Array<String>] empty if all cells can be filled in
+  #   @raise [IronCalc::Error] if a cell doesn't exist, or the file can't be
+  #     written to
+
   # @!method write_xlsx_values(xlsx_bytes, cells)
   #   @!scope class
   #   Writes values into an xlsx file and keeps everything else in it, such as

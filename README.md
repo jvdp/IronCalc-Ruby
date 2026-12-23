@@ -186,6 +186,19 @@ xlsx_bytes = IronCalc.write_xlsx_values(xlsx_bytes, [{sheet: 0, row: 3, column: 
 File.binwrite("out.xlsx", xlsx_bytes)
 ```
 
+To also read the workbook, or see what its formulas give with the new values, use
+`IronCalc::XlsxPatch`. It works like a `Model` that only changes values, and
+saves them into the original file:
+
+```ruby
+patch = IronCalc::XlsxPatch.new(File.binread("in.xlsx"), "en", "UTC", "en")
+patch.update_cell_with_number(0, 3, 2, 250)
+patch.evaluate
+patch.get_cell_value_by_index(0, 10, 2)
+patch.check                            # => [], or why some cells can't be saved
+File.binwrite("out.xlsx", patch.to_xlsx_bytes)
+```
+
 Loading releases Ruby's global lock, so other threads keep running and several
 workbooks can load in parallel.
 

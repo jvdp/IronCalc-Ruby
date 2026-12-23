@@ -9,3 +9,4 @@ rescue LoadError
 end
 
 require_relative "ironcalc/model"
+require_relative "ironcalc/xlsx_patch"
