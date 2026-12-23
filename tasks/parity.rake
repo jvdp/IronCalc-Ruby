@@ -26,7 +26,7 @@ module Parity
   ].freeze
 
   # Ruby modules prepended to each class; their methods are helpers.
-  PREPENDED = {"Model" => %w[DefinedNames], "UserModel" => %w[DefinedNames Batch], "XlsxPatch" => []}.freeze
+  PREPENDED = {"Model" => %w[DefinedNames], "UserModel" => %w[DefinedNames Batch]}.freeze
 
   # Engine methods we intentionally do not expose. Keyed per class where the
   # reason is specific to one.
@@ -199,7 +199,7 @@ module Parity
       YARD.parse(File.join(ROOT, "lib", "**", "*.rb"))
       true
     end
-    owners = ["IronCalc::#{class_name}"] + PREPENDED.fetch(class_name).map { |m| "IronCalc::#{m}" }
+    owners = ["IronCalc::#{class_name}"] + PREPENDED.fetch(class_name, []).map { |m| "IronCalc::#{m}" }
     # YARD registers every Ruby method, so documented means it has prose or tags.
     owners.flat_map { |path| YARD::Registry.at(path).meths(inherited: false, included: false) }
       .select { |m| m.scope == :instance && m.visibility == :public && !m.constructor? }
@@ -323,7 +323,7 @@ task :parity do
 
   # --- 2. Documentation (native methods are invisible to YARD) ---------------
   section.call("Documentation (expect every method documented, arities matching)")
-  [*Parity::CLASSES, "XlsxPatch"].each do |name|
+  ruby.except("module").each_key do |name|
     mismatched, undocumented, stale = Parity.doc_gap(name, ruby[name])
     gap.call("#{name}: documented arity disagrees with the method", mismatched)
     gap.call("#{name}: defined but not documented", undocumented)
