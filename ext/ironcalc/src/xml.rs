@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 
 /// The start and end tags in some XML, in order. `<a/>` counts as `<a></a>`.
 pub(crate) struct Tags<'a> {
+    xml: &'a str,
     reader: Reader<&'a [u8]>,
     prefix: Option<String>,
 }
@@ -14,6 +15,8 @@ pub(crate) struct Tag<'a> {
     event: Event<'a>,
     /// Where it is in the XML.
     pub(crate) range: Range<usize>,
+    /// Whether it is written as `<a/>`.
+    pub(crate) is_empty: bool,
     /// The prefix of the first tag. Some programs write one before every tag,
     /// such as `<x:row>`.
     pub(crate) prefix: String,
@@ -24,6 +27,7 @@ impl<'a> Tags<'a> {
         let mut reader = Reader::from_str(xml);
         reader.config_mut().expand_empty_elements = true;
         Tags {
+            xml,
             reader,
             prefix: None,
         }
@@ -42,9 +46,11 @@ impl<'a> Iterator for Tags<'a> {
                 Ok(_) => continue,
                 Err(error) => return Some(Err(error.into())),
             };
+            let range = start..self.reader.buffer_position() as usize;
             let mut tag = Tag {
                 event,
-                range: start..self.reader.buffer_position() as usize,
+                is_empty: self.xml[range.clone()].ends_with("/>"),
+                range,
                 prefix: String::new(),
             };
             let prefix = self.prefix.get_or_insert_with(|| {
@@ -145,13 +151,6 @@ impl<'a> Edit<'a> {
 
     pub(crate) fn insert(&mut self, at: usize, xml: &str) {
         self.replace(&(at..at), xml);
-    }
-
-    /// Replaces a start tag, and tells whether it was an empty one, such as
-    /// `<row/>`, that now needs an end tag.
-    pub(crate) fn open(&mut self, tag: &Range<usize>, with: &str) -> bool {
-        self.replace(tag, &format!("<{with}>"));
-        self.xml[tag.clone()].ends_with("/>")
     }
 
     pub(crate) fn finish(self) -> String {

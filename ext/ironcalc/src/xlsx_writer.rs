@@ -108,12 +108,8 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
         let tag = tag?;
         match (tag.name(), tag.is_end()) {
             ("calcPr", false) => {
-                let end = if xml[tag.range.clone()].ends_with("/>") {
-                    "/>"
-                } else {
-                    ">"
-                };
                 let new = tag.without(&["fullCalcOnLoad"]);
+                let end = if tag.is_empty { "/>" } else { ">" };
                 edit.replace(&tag.range, &format!(r#"<{new} fullCalcOnLoad="1"{end}"#));
                 return Ok(edit.finish());
             }
