@@ -18,7 +18,9 @@ mod gvl;
 mod model;
 mod user_model;
 mod xlsx_package;
+mod xlsx_sheet;
 mod xlsx_writer;
+mod xml;
 
 use error::{workbook_error, IRONCALC_ERROR};
 use gvl::call_without_gvl;
