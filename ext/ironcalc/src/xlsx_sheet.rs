@@ -37,14 +37,8 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let is_empty = edit.open(&sheet.start_of_rows, &format!("{p}sheetData"));
     for (row, values) in values {
         match sheet.rows.get(&row) {
-            Some(row) => sheet.write_row(&mut edit, row, values)?,
-            None => {
-                let cells = values.into_iter();
-                let cells = cells.map(|(column, value)| sheet.new_cell((row, column), value, None));
-                let cells: String = cells.collect();
-                let xml = format!(r#"<{p}row r="{row}">{cells}</{p}row>"#);
-                edit.insert(sheet.place_for_row(row), &xml);
-            }
+            Some(row) => sheet.change_row(&mut edit, row, values)?,
+            None => edit.insert(sheet.place_for_row(row), &sheet.new_row(row, values)),
         }
     }
     if is_empty {
@@ -143,8 +137,15 @@ fn column_style(col: &Tag) -> Option<(i32, i32, String)> {
 }
 
 impl Sheet {
-    /// Writes values into a row that is there.
-    fn write_row(&self, edit: &mut Edit, row: &Row, values: BTreeMap<i32, &Value>) -> Result<()> {
+    fn new_row(&self, row: i32, values: BTreeMap<i32, &Value>) -> String {
+        let p = &self.prefix;
+        let cells = values.into_iter();
+        let cells = cells.map(|(column, value)| self.new_cell((row, column), value, None));
+        let cells: String = cells.collect();
+        format!(r#"<{p}row r="{row}">{cells}</{p}row>"#)
+    }
+
+    fn change_row(&self, edit: &mut Edit, row: &Row, values: BTreeMap<i32, &Value>) -> Result<()> {
         let old = first_tag(&edit.xml[row.start_tag.clone()])?;
         let is_empty = edit.open(&row.start_tag, &old.without(&["spans"]));
         for (column, value) in values {
