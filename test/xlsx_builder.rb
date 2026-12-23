@@ -1,10 +1,10 @@
 require "zlib"
 
 # Builds a small synthetic xlsx in memory for the inspect_xlsx and
-# write_xlsx_values tests: two worksheets, shared strings, formulas with cached values and a calcChain, a
-# list validation, an autofilter, a picture (drawing and PNG), sheet protection
-# with unlocked inputs, workbook protection, a date column, a column style, a
-# defined name, a merged range and an array formula.
+# write_xlsx_values tests: two worksheets, shared strings, formulas with cached
+# values and a calcChain, a list validation, an autofilter, a picture (drawing
+# and PNG), sheet protection with unlocked inputs, workbook protection, a date
+# column, a column style, a defined name, a merged range and an array formula.
 module XlsxBuilder
   X = %(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n)
   NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' \
