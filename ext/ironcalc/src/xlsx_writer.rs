@@ -18,9 +18,6 @@ pub(crate) struct Cell {
     value: Value,
 }
 
-/// The most text a cell can hold, in UTF-16 code units.
-const MAX_TEXT: usize = 32_767;
-
 /// The xlsx with these values in it. Everything else stays as it is, except
 /// that Excel recalculates the workbook when it opens it.
 pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
@@ -66,17 +63,9 @@ fn values_by_sheet(cells: &[Cell]) -> Result<BTreeMap<usize, Values<'_>>> {
 
 fn check(cell: &Cell) -> Result<()> {
     let (row, column) = (cell.row, cell.column);
-    if !is_valid_row(row) || !is_valid_column_number(column) {
-        return Err(format!("there is no cell at row {row}, column {column}").into());
-    }
-    match &cell.value {
-        Value::Number(number) if !number.is_finite() => {
-            Err(format!("a cell can't hold {number}").into())
-        }
-        Value::Text(text) if text.encode_utf16().count() > MAX_TEXT => {
-            Err(format!("a cell can't hold more than {MAX_TEXT} characters").into())
-        }
-        _ => Ok(()),
+    match is_valid_row(row) && is_valid_column_number(column) {
+        true => Ok(()),
+        false => Err(format!("there is no cell at row {row}, column {column}").into()),
     }
 }
 

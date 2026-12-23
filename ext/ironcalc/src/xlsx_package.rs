@@ -149,17 +149,21 @@ fn worksheet(
         .then_some(Sheet { name, file }))
 }
 
-/// The files of a sheet's tables.
-pub(crate) fn table_files(archive: &mut Archive, sheet_file: &str) -> Result<Vec<String>, String> {
+/// The files of one kind that belong to a sheet, such as its tables.
+pub(crate) fn related_files(
+    archive: &mut Archive,
+    sheet_file: &str,
+    kind: &str,
+) -> Result<Vec<String>, String> {
     let (folder, name) = sheet_file.rsplit_once('/').unwrap_or_default();
     let rels = format!("{folder}/_rels/{name}.rels");
     if archive.index_for_name(&rels).is_none() {
         return Ok(Vec::new());
     }
     let rels: Vec<Relationship> = read_tags(archive, &rels, "Relationship")?;
-    let tables = rels.iter().filter(|rel| rel.kind.ends_with("/table"));
-    let files = tables.map(|rel| resolve(folder, &rel.target));
-    // Reading a large table again for every link to it could take minutes.
+    let rels = rels.iter().filter(|rel| rel.kind.ends_with(kind));
+    let files = rels.map(|rel| resolve(folder, &rel.target));
+    // Reading a large file again for every link to it could take minutes.
     let mut seen = HashSet::new();
     Ok(files.filter(|file| seen.insert(file.clone())).collect())
 }

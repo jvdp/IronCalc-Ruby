@@ -234,6 +234,16 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_refuses "Total: B2 is a table's column header", with_table(attributes: ' headerRowCount="2147483647"'), [TOTAL, 2, 2, 1]
   end
 
+  # Made by Excel, at A3:B13.
+  def test_refuses_a_cell_inside_a_pivot_table
+    path = FixturesHelper.fixture("example.xlsx") or skip "engine fixtures not available"
+    bytes = File.binread(path)
+    sheet = IronCalc.inspect_xlsx(bytes)[:sheets].index { _1[:name] == "Sheet4" }
+    assert_refuses "Sheet4: A3 is inside a pivot table", bytes, [sheet, 3, 1, 1]
+    assert_refuses "Sheet4: B13 is inside a pivot table", bytes, [sheet, 13, 2, 1]
+    write(bytes, [sheet, 2, 1, 1], [sheet, 14, 1, 1], [sheet, 3, 3, 1])
+  end
+
   # One read of this table takes some milliseconds, a thousand take seconds.
   def test_many_links_to_a_table_take_no_time
     bytes = with_table(links: 1000, padding: " " * 5_000_000)
@@ -242,8 +252,8 @@ class WriteXlsxValuesTest < Minitest::Test
 
   # Excel counts UTF-16 units, so most emoji count twice.
   def test_refuses_text_that_is_too_long
-    assert_refuses "a cell can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "x" * 32_768]
-    assert_refuses "a cell can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "😀" * 16_384]
+    assert_refuses "Input: A3 can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "x" * 32_768]
+    assert_refuses "Input: A3 can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "😀" * 16_384]
     write(workbook, [INPUT, 3, 1, "x" * 32_767])
   end
 
@@ -251,7 +261,7 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_refuses "there is no sheet 2", workbook, [2, 1, 1, 5]
     assert_refuses "there is no cell at row 0, column 1", workbook, [INPUT, 0, 1, 5]
     assert_refuses "there is no cell at row 1, column 16385", workbook, [INPUT, 1, 16_385, 5]
-    assert_refuses "a cell can't hold NaN", workbook, [INPUT, 3, 2, Float::NAN]
+    assert_refuses "Input: B3 can't hold NaN", workbook, [INPUT, 3, 2, Float::NAN]
     assert_refuses "a value must be a number, a String, true, false or nil", workbook, [INPUT, 3, 2, [1]]
   end
 
@@ -337,12 +347,12 @@ class WriteXlsxValuesTest < Minitest::Test
     [model.get_cell_value_by_index(*cell), model.get_style_for_cell(*cell).except(:quote_prefix)]
   end
 
-  # The cells inside an array formula or a merged range, and those that hold a
-  # table's header on any sheet.
+  # The cells inside an array formula or a merged range, and those of a table's
+  # header or a pivot table on any sheet.
   def covered_cells(bytes, model)
-    headers = table_headers(bytes)
+    tables = table_headers(bytes) + ranges_in(bytes, %r{\Axl/pivotTables/[^/]+\z}, "location")
     model.get_worksheets_properties.each_index.flat_map do |sheet|
-      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet) + headers
+      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet) + tables
       ranges.flat_map { |rows, columns| [sheet].product([*rows], [*columns]) }
     end
   end
@@ -353,11 +363,13 @@ class WriteXlsxValuesTest < Minitest::Test
   end
 
   def table_headers(bytes)
-    tables = XlsxBuilder.entries(bytes).filter_map { |name, (_, xml)| xml if name.start_with?("xl/tables/") }
-    tables.map do |xml|
-      rows, columns = rows_and_columns(xml[/<table [^>]*?\bref="([^"]+)"/, 1])
-      [[rows.first], columns]
-    end
+    ranges_in(bytes, %r{\Axl/tables/}, "table").map { |rows, columns| [[rows.first], columns] }
+  end
+
+  # The range of a tag in each of these files.
+  def ranges_in(bytes, files, tag)
+    contents = XlsxBuilder.entries(bytes).filter_map { |name, (_, xml)| xml if name.match?(files) }
+    contents.map { |xml| rows_and_columns(xml[/<#{tag} [^>]*?\bref="([^"]+)"/, 1]) }
   end
 
   def rows_and_columns(range)
