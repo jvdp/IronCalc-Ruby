@@ -60,6 +60,7 @@ struct Sheet<'a> {
     rows: BTreeMap<i32, Tag<'a>>,
     /// The cells of those rows.
     cells: BTreeMap<Position, Range<usize>>,
+    /// Left out of the result, as new cells can be outside it.
     dimension: Range<usize>,
     start_of_rows: Option<Tag<'a>>,
     end_of_rows: usize,
@@ -72,6 +73,7 @@ fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>> {
     for tag in Tags::new(xml) {
         let tag = tag?;
         let Range { start, end } = tag.range;
+        // An edit can't go back to a dimension after the rows.
         let has_rows = sheet.start_of_rows.is_some();
         match (tag.name(), tag.is_end()) {
             ("worksheet", false) => sheet.prefix.clone_from(&tag.prefix),
@@ -185,6 +187,7 @@ impl Sheet<'_> {
         if tags.flatten().any(|tag| tag.name() == "f") {
             return Err(format!("{} holds a formula", cell_name(cell)).into());
         }
+        // The type and the metadata belong to the old value.
         Ok(self.cell(&tag.without(&["t", "vm"]), value))
     }
 
@@ -194,6 +197,7 @@ impl Sheet<'_> {
         let (kind, content) = match value {
             Value::Blank => return format!("<{tag}/>"),
             Value::Bool(value) => (r#" t="b""#, plain(if *value { "1" } else { "0" })),
+            // `{value}` would write all the zeros of 1e300.
             Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
             // The engine doesn't decode `_xHHHH_` in inline text.
             Value::Text(text) if encode(text) != *text => {
