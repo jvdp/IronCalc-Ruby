@@ -103,23 +103,17 @@ const BEFORE_CALC_PR: [&str; 4] = [
 
 fn recalculate_on_load(xml: &str) -> Result<String> {
     let mut edit = Edit::new(xml);
-    let mut place = None;
-    for tag in Tags::new(xml) {
-        let tag = tag?;
-        match (tag.name(), tag.is_end()) {
-            ("calcPr", false) => {
-                let new = tag.without(&["fullCalcOnLoad"]);
-                let end = if tag.is_empty { "/>" } else { ">" };
-                edit.replace(&tag.range, &format!(r#"<{new} fullCalcOnLoad="1"{end}"#));
-                return Ok(edit.finish());
-            }
-            (name, true) if BEFORE_CALC_PR.contains(&name) => {
-                place = Some((tag.range.end, tag.prefix.clone()));
-            }
-            _ => {}
-        }
+    // `inspect` has read the whole workbook, so its tags have no errors.
+    let tags = || Tags::new(xml).flatten();
+    if let Some(tag) = tags().find(|tag| tag.name() == "calcPr") {
+        let new = tag.without(&["fullCalcOnLoad"]);
+        let end = if tag.is_empty { "/>" } else { ">" };
+        edit.replace(&tag.range, &format!(r#"<{new} fullCalcOnLoad="1"{end}"#));
+        return Ok(edit.finish());
     }
-    let (place, prefix) = place.ok_or("the workbook has no sheets")?;
-    edit.insert(place, &format!(r#"<{prefix}calcPr fullCalcOnLoad="1"/>"#));
+    let before = tags().filter(|tag| tag.is_end() && BEFORE_CALC_PR.contains(&tag.name()));
+    let before = before.last().ok_or("the workbook has no sheets")?;
+    let new = format!(r#"<{}calcPr fullCalcOnLoad="1"/>"#, before.prefix);
+    edit.insert(before.range.end, &new);
     Ok(edit.finish())
 }
