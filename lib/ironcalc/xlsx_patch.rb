@@ -114,11 +114,10 @@ module IronCalc
     # Empty cells are left alone, as the range can hold ones that can't be
     # written to, such as those inside a merged range.
     def filled_cells(sheet:, row:, column:, width:, height:)
-      cells = @model.get_all_cells.map { |cell| cell.values_at(:index, :row, :column) }
-      cells.select do |cell|
-        cell[0] == sheet && (row...row + height).cover?(cell[1]) && (column...column + width).cover?(cell[2]) &&
-          (@model.get_cell_formula(*cell) || !@model.get_cell_value_by_index(*cell).nil?)
-      end
+      @model.get_all_cells
+        .map { |cell| cell.values_at(:index, :row, :column) }
+        .select { |index, r, c| index == sheet && (row...row + height).cover?(r) && (column...column + width).cover?(c) }
+        .reject { |cell| @model.is_empty_cell(*cell) }
     end
   end
 end
