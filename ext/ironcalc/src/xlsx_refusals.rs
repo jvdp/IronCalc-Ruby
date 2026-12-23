@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use crate::xlsx_package::{read, read_tags, Archive, Relationship};
-use crate::xlsx_sheet::{area, cell_name, Area, Position, Result, Sheet, Values};
+use crate::xlsx_sheet::{cell_name, parse_area, Area, Position, Result, Sheet, Values};
 
 /// Refuses values that would get lost, that would damage the file, or that
 /// aren't meant to be filled in.
@@ -71,7 +71,7 @@ fn table_headers(archive: &mut Archive, sheet: &str) -> Result<Vec<Area>> {
     for rel in rels.iter().filter(|rel| rel.kind.ends_with("/table")) {
         let tables: Vec<Table> = read_tags(archive, &resolve(folder, &rel.target), "table")?;
         for table in tables {
-            let (first, last) = area(&table.area).ok_or("it has a table without a range")?;
+            let (first, last) = parse_area(&table.area).ok_or("it has a table without a range")?;
             let last_row = first.0 + table.header_rows.unwrap_or(1) - 1;
             headers.push((first, (last_row, last.1)));
         }

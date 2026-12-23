@@ -110,8 +110,8 @@ pub(crate) fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>>
             ("c", true) if values.contains_key(&at.0) => {
                 sheet.cells.insert(at, start_of_cell..end);
             }
-            ("f", false) => sheet.arrays.extend(array(&tag)),
-            ("mergeCell", false) => sheet.merged.extend(range(&tag)),
+            ("f", false) => sheet.arrays.extend(array_area(&tag)),
+            ("mergeCell", false) => sheet.merged.extend(area(&tag)),
             ("sheetProtection", false) => sheet.is_protected = tag.is_true("sheet"),
             _ => {}
         }
@@ -130,29 +130,31 @@ fn row_number(row: &Tag, before: i32) -> Option<i32> {
 
 /// A cell without a position comes right after the one before it.
 fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
-    let place = match cell.attribute("r") {
-        Some(name) => position(&name)?,
+    let position = match cell.attribute("r") {
+        Some(name) => parse_position(&name)?,
         None => (before.0, before.1 + 1),
     };
-    Some(place).filter(|place| place.0 == before.0 && *place > before)
+    Some(position).filter(|position| position.0 == before.0 && *position > before)
 }
 
-fn position(name: &str) -> Option<Position> {
+fn parse_position(name: &str) -> Option<Position> {
     parse_reference_a1(name).map(|cell| (cell.row, cell.column))
 }
 
-pub(crate) fn area(range: &str) -> Option<Area> {
+pub(crate) fn parse_area(range: &str) -> Option<Area> {
     let (first, last) = range.split_once(':').unwrap_or((range, range));
-    Some((position(first)?, position(last)?))
+    Some((parse_position(first)?, parse_position(last)?))
 }
 
-fn range(tag: &Tag) -> Option<Area> {
-    area(&tag.attribute("ref")?)
+fn area(tag: &Tag) -> Option<Area> {
+    parse_area(&tag.attribute("ref")?)
 }
 
-fn array(formula: &Tag) -> Option<Area> {
-    let kind = formula.attribute("t")?;
-    range(formula).filter(|_| kind == "array" || kind == "dataTable")
+fn array_area(formula: &Tag) -> Option<Area> {
+    match formula.attribute("t")?.as_str() {
+        "array" | "dataTable" => area(formula),
+        _ => None,
+    }
 }
 
 fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
