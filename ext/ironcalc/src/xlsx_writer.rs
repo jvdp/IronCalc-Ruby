@@ -27,14 +27,7 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     if let Some(problem) = inspection.problems.into_iter().next() {
         return Err(problem.into());
     }
-    let mut sheets: BTreeMap<usize, Values> = BTreeMap::new();
-    for cell in cells {
-        check(cell)?;
-        let values = sheets.entry(cell.sheet).or_default();
-        let row = values.entry(cell.row).or_default();
-        row.insert(cell.column, &cell.value);
-    }
-
+    let sheets = values_by_sheet(cells)?;
     let mut archive = ZipArchive::new(Cursor::new(package))?;
     let mut changed = HashMap::new();
     for (index, values) in sheets {
@@ -49,6 +42,18 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
         changed.insert(WORKBOOK, recalculate_on_load(&xml)?);
     }
     replace_files(archive, &changed)
+}
+
+/// Of two values for the same cell, the last one counts.
+fn values_by_sheet(cells: &[Cell]) -> Result<BTreeMap<usize, Values<'_>>> {
+    let mut sheets: BTreeMap<usize, Values> = BTreeMap::new();
+    for cell in cells {
+        check(cell)?;
+        let values = sheets.entry(cell.sheet).or_default();
+        let row = values.entry(cell.row).or_default();
+        row.insert(cell.column, &cell.value);
+    }
+    Ok(sheets)
 }
 
 fn check(cell: &Cell) -> Result<()> {
