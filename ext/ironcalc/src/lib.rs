@@ -2,7 +2,7 @@ use std::io::Cursor;
 
 use bytes::Bytes;
 use magnus::value::Lazy;
-use magnus::{function, method, prelude::*, Error, RHash, Ruby};
+use magnus::{function, method, prelude::*, Error, RHash, RString, Ruby};
 
 use xlsx::base::expressions::types::ParsedReference;
 use xlsx::base::expressions::utils;
@@ -18,10 +18,11 @@ mod gvl;
 mod model;
 mod user_model;
 mod xlsx_package;
+mod xlsx_writer;
 
 use error::{workbook_error, IRONCALC_ERROR};
 use gvl::call_without_gvl;
-use model::{to_ruby, Model};
+use model::{from_ruby, to_ruby, Model};
 use user_model::UserModel;
 
 fn language(language_id: &str) -> Result<&'static str, Error> {
@@ -227,6 +228,13 @@ fn inspect_xlsx(bytes: Bytes) -> Result<magnus::Value, Error> {
     to_ruby(&inspection)
 }
 
+fn write_xlsx_values(ruby: &Ruby, bytes: Bytes, cells: magnus::Value) -> Result<RString, Error> {
+    let cells: Vec<xlsx_writer::Cell> = from_ruby(cells)?;
+    let write = move || xlsx_writer::write(&bytes, &cells).map_err(|e| e.to_string());
+    let xlsx = call_without_gvl(write)?.map_err(workbook_error)?;
+    Ok(ruby.str_from_slice(&xlsx))
+}
+
 /// Saves and loads a small workbook, so that the tables the engine builds on
 /// first use exist before any load runs without the lock. A process forked
 /// while another thread builds one would wait for it forever. `=@input` is the
@@ -299,6 +307,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_module_function("get_supported_locales", function!(supported_locales, 0))?;
     module.define_module_function("get_all_timezones", function!(all_timezones, 0))?;
     module.define_module_function("inspect_xlsx", function!(inspect_xlsx, 1))?;
+    module.define_module_function("write_xlsx_values", function!(write_xlsx_values, 2))?;
 
     // Raw API: IronCalc::Model
     let model_class = module.define_class("Model", ruby.class_object())?;

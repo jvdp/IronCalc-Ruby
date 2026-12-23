@@ -176,6 +176,14 @@ To check an xlsx you don't trust before loading it, `inspect_xlsx(bytes)` lists
 the files in it with their unpacked sizes, and its sheets: a small xlsx can
 unpack to more than fits in memory.
 
+Saving keeps only what IronCalc knows, so charts, pictures and data validation
+in a file you didn't make are lost. To fill in values and keep the rest, write
+them into the file itself:
+
+```ruby
+bytes = IronCalc.write_xlsx_values(bytes, [{sheet: 0, row: 3, column: 2, value: 250}])
+```
+
 Loading releases Ruby's global lock, so other threads keep running and several
 workbooks can load in parallel.
 

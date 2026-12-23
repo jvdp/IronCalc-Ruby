@@ -1,7 +1,7 @@
 require "zlib"
 
-# Builds a small synthetic xlsx in memory for the inspect_xlsx tests: two
-# worksheets, shared strings, formulas with cached values and a calcChain, a
+# Builds a small synthetic xlsx in memory for the inspect_xlsx and
+# write_xlsx_values tests: two worksheets, shared strings, formulas with cached values and a calcChain, a
 # list validation, an autofilter, a picture (drawing and PNG), sheet protection
 # with unlocked inputs, workbook protection, a date column, a column style, a
 # defined name, a merged range and an array formula.
@@ -154,8 +154,10 @@ module XlsxBuilder
       chunk.call("IDAT", Zlib::Deflate.deflate("\x00\xff\x00\x00".b)) + chunk.call("IEND", "")
   end
 
-  # A zip of `parts`: images stored, the rest deflated.
-  def zip(parts)
+  # A zip of `parts`: images stored, the rest deflated; with `descriptors`,
+  # every entry is written the way a streaming writer does, its CRC and sizes
+  # in a data descriptor after the data.
+  def zip(parts, descriptors: false, comment: "")
     out = +"".b
     central = +"".b
     parts.each do |name, content|
@@ -165,15 +167,17 @@ module XlsxBuilder
       data = stored ? content : Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).then { |z| z.deflate(content, Zlib::FINISH).tap { z.close } }
       method = stored ? 0 : 8
       crc = Zlib.crc32(content)
-      flags = 0x0800
+      flags = descriptors ? 0x0808 : 0x0800
       offset = out.bytesize
-      out << [0x04034b50, 20, flags, method, 0, 0x5A21, crc, data.bytesize, content.bytesize, name.bytesize, 0].pack("VvvvvvVVVvv") << name << data
+      header = descriptors ? [0, 0, 0] : [crc, data.bytesize, content.bytesize]
+      out << [0x04034b50, 20, flags, method, 0, 0x5A21, *header, name.bytesize, 0].pack("VvvvvvVVVvv") << name << data
+      out << [0x08074b50, crc, data.bytesize, content.bytesize].pack("VVVV") if descriptors
       central << [0x02014b50, 20, 20, flags, method, 0, 0x5A21, crc, data.bytesize, content.bytesize,
         name.bytesize, 0, 0, 0, 0, 0, offset].pack("VvvvvvvVVVvvvvvVV") << name
     end
     cd_offset = out.bytesize
     out << central
-    out << [0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, cd_offset, 0].pack("VvvvvVVv")
+    out << [0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, cd_offset, comment.bytesize].pack("VvvvvVVv") << comment.b
   end
 
   # The zip with the inflated size of the workbook rels declared as 2^62, in a

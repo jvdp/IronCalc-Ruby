@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use zip::result::ZipResult;
 use zip::ZipArchive;
 
-const WORKBOOK: &str = "xl/workbook.xml";
+pub(crate) const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
 const MAX_PARSED: u64 = 32 << 20;
 const MAX_MESSAGE: usize = 300;
 
-type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
+pub(crate) type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 #[derive(Serialize)]
 struct File {
@@ -23,16 +23,16 @@ struct File {
 }
 
 #[derive(Serialize)]
-struct Sheet {
-    name: String,
-    file: String,
+pub(crate) struct Sheet {
+    pub(crate) name: String,
+    pub(crate) file: String,
 }
 
 #[derive(Serialize)]
 pub(crate) struct Inspection {
     files: Vec<File>,
-    sheets: Vec<Sheet>,
-    problems: Vec<String>,
+    pub(crate) sheets: Vec<Sheet>,
+    pub(crate) problems: Vec<String>,
 }
 
 pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {

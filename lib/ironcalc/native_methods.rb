@@ -185,6 +185,28 @@ module IronCalc
   #   @return [Hash] +{files:, sheets:, problems:}+
   #   @raise [IronCalc::Error] if the bytes aren't a readable zip
 
+  # @!method write_xlsx_values(bytes, cells)
+  #   @!scope class
+  #   Writes values into an xlsx file and keeps everything else in it, such as
+  #   charts, pictures and data validation. Use it to fill in a file you didn't
+  #   make: saving a {Model} keeps only what IronCalc knows.
+  #
+  #     IronCalc.write_xlsx_values(bytes, [
+  #       {sheet: 0, row: 3, column: 2, value: 250},
+  #       {sheet: 0, row: 3, column: 1, value: "low"}
+  #     ])
+  #
+  #   A cell keeps its style; a new one takes that of its row or column. The
+  #   results of formulas aren't updated in the file, but a spreadsheet
+  #   application recalculates them when it opens it.
+  #
+  #   @param bytes [String] binary xlsx bytes
+  #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+, the value
+  #     being a number, text, a boolean, or nil to clear the cell
+  #   @return [String] binary xlsx bytes
+  #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, or if
+  #     the file can't be written to
+
   # @!method parse_reference_a1(reference)
   #   @!scope class
   #   Parses A1 notation into +{ row:, column:, absolute_row:, absolute_column: }+,
