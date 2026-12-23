@@ -10,7 +10,12 @@ class WriteXlsxValuesTest < Minitest::Test
   SHEET2 = "xl/worksheets/sheet2.xml"
   WORKBOOK = "xl/workbook.xml"
 
-  def workbook(**parts) = XlsxBuilder.zip(XlsxBuilder.parts(**parts))
+  # An xlsx in which the block changed the XML of the named files.
+  def workbook(*names, **pieces)
+    parts = XlsxBuilder.parts(**pieces)
+    names.each { |name| parts[name] = yield parts[name] }
+    XlsxBuilder.zip(parts)
+  end
 
   # Cells as [sheet, row, column, value].
   def write(bytes, *cells)
@@ -58,9 +63,9 @@ class WriteXlsxValuesTest < Minitest::Test
 
   # Before, between and after the cells and rows there are.
   def test_adds_cells_and_rows
-    parts = XlsxBuilder.parts
-    parts[SHEET2] = parts[SHEET2].sub('<row r="3">', '<row r="5" s="1" customFormat="1">').gsub(/r="([AC])3"/, 'r="\15"')
-    out = write(XlsxBuilder.zip(parts), [TOTAL, 1, 3, 1], [TOTAL, 1, 9, 2], [TOTAL, 4, 2, 3], [TOTAL, 5, 2, 4], [TOTAL, 9, 1, 5], [TOTAL, 9, 3, 6])
+    row = '<row r="5" s="1" customFormat="1"><c r="A5"/><c r="C5"/></row>'
+    bytes = workbook(SHEET2) { |xml| xml.sub(%r{<row r="3">.*?</row>}, row) }
+    out = write(bytes, [TOTAL, 1, 3, 1], [TOTAL, 1, 9, 2], [TOTAL, 4, 2, 3], [TOTAL, 5, 2, 4], [TOTAL, 9, 1, 5], [TOTAL, 9, 3, 6])
     rows = content(out, SHEET2).scan(/<row .*?<\/row>/m).map { |row| [row[/r="(\d+)"/, 1], row.scan(/<c r="([A-Z]+)/).join] }
     assert_equal [%w[1 ABCDI], %w[2 ABC], %w[4 B], %w[5 ABC], %w[9 AC]], rows
     assert_equal '<c r="B5" s="1"><v>4</v></c>', cell(out, SHEET2, "B5"), "the style of its row"
@@ -68,9 +73,9 @@ class WriteXlsxValuesTest < Minitest::Test
   end
 
   def test_a_new_cell_takes_the_style_of_its_row_or_column
-    parts = XlsxBuilder.parts
-    parts[SHEET2] = parts[SHEET2].sub('<row r="2">', '<row r="2" s="1" customFormat="1">').sub('<row r="3">', '<row r="5" s="1">').gsub(/r="([AC])3"/, 'r="\15"')
-    out = write(XlsxBuilder.zip(parts), [INPUT, 5, 6, 1], [TOTAL, 2, 5, 2], [TOTAL, 4, 5, 3], [TOTAL, 5, 5, 4])
+    rows = '<row r="2" s="1" customFormat="1"/><row r="5" s="1"/>'
+    bytes = workbook(SHEET2) { |xml| xml.sub(%r{<row r="2">.*</row>}, rows) }
+    out = write(bytes, [INPUT, 5, 6, 1], [TOTAL, 2, 5, 2], [TOTAL, 4, 5, 3], [TOTAL, 5, 5, 4])
     assert_equal '<c r="F5" s="3"><v>1</v></c>', cell(out, SHEET1, "F5"), "its column has a style"
     assert_equal '<c r="E2" s="1"><v>2</v></c>', cell(out, SHEET2, "E2"), "its row has a style"
     assert_equal '<c r="E4"><v>3</v></c>', cell(out, SHEET2, "E4"), "the row before has a style"
@@ -80,17 +85,19 @@ class WriteXlsxValuesTest < Minitest::Test
   # Value metadata, such as an error's, belongs to the value it came with.
   def test_replaces_formatted_text_and_a_value_with_metadata
     rich = '<is><r><rPr><rFont val="Calibri"/><family val="2"/></rPr><t>rich</t></r></is>'
-    parts = XlsxBuilder.parts
-    parts[SHEET2] = parts[SHEET2].sub('<c r="A2" s="1"><v>2</v></c>', %(<c r="A2" s="1" t="inlineStr">#{rich}</c>)).sub('<c r="B2" s="1"><v>3</v></c>', '<c r="B2" t="e" vm="1"><v>#VALUE!</v></c>')
-    out = write(XlsxBuilder.zip(parts), [TOTAL, 2, 1, 5], [TOTAL, 2, 2, 6])
+    bytes = workbook(SHEET2) do |xml|
+      xml.sub('<c r="A2" s="1"><v>2</v></c>', %(<c r="A2" s="1" t="inlineStr">#{rich}</c>))
+        .sub('<c r="B2" s="1"><v>3</v></c>', '<c r="B2" t="e" vm="1"><v>#VALUE!</v></c>')
+    end
+    out = write(bytes, [TOTAL, 2, 1, 5], [TOTAL, 2, 2, 6])
     assert_equal '<c r="A2" s="1"><v>5</v></c>', cell(out, SHEET2, "A2")
     assert_equal '<c r="B2"><v>6</v></c>', cell(out, SHEET2, "B2")
   end
 
   def test_an_empty_row_and_an_empty_sheet
-    parts = XlsxBuilder.parts(input_rows: '<row r="6" ht="20" customHeight="1"/>')
-    parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData/>")
-    out = write(XlsxBuilder.zip(parts), [INPUT, 6, 2, 7], [TOTAL, 4, 2, 7])
+    row = '<row r="6" ht="20" customHeight="1"/>'
+    bytes = workbook(SHEET2, input_rows: row) { |xml| xml.sub(%r{<sheetData>.*</sheetData>}, "<sheetData/>") }
+    out = write(bytes, [INPUT, 6, 2, 7], [TOTAL, 4, 2, 7])
     assert_includes content(out, SHEET1), '<row r="6" ht="20" customHeight="1"><c r="B6"><v>7</v></c></row>'
     assert_includes content(out, SHEET2), '<sheetData><row r="4"><c r="B4"><v>7</v></c></row></sheetData>'
   end
@@ -102,8 +109,11 @@ class WriteXlsxValuesTest < Minitest::Test
       old, new = [before, out].map { XlsxBuilder.entries(_1) }
       assert_equal old.keys, new.keys
       assert_equal [WORKBOOK, SHEET1], old.keys.select { old[_1] != new[_1] }
-      without = old[SHEET1][1].sub('<dimension ref="A1:H10"/>', "").sub('<row r="3" spans="1:4">', '<row r="3">')
-      assert_equal without.sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>'), new[SHEET1][1]
+      expected = content(before, SHEET1)
+        .sub('<dimension ref="A1:H10"/>', "")
+        .sub('<row r="3" spans="1:4">', '<row r="3">')
+        .sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>')
+      assert_equal expected, content(out, SHEET1)
       assert out.end_with?("kept"), "the comment of the zip"
     end
   end
@@ -118,9 +128,13 @@ class WriteXlsxValuesTest < Minitest::Test
       out = write(workbook(calc_pr: before), [INPUT, 3, 2, 250])
       assert_includes content(out, WORKBOOK), "</definedNames>#{after}</workbook>"
     end
-    parts = XlsxBuilder.parts(calc_pr: "<oleSize ref=\"A1\"/>")
-    parts[WORKBOOK] = parts[WORKBOOK].sub(%r{<definedNames>.*</definedNames>}m, "<definedNames/>")
-    out = write(XlsxBuilder.zip(parts), [INPUT, 3, 2, 250])
+  end
+
+  def test_asks_for_a_recalculation_in_the_right_place
+    bytes = workbook(WORKBOOK, calc_pr: '<oleSize ref="A1"/>') do |xml|
+      xml.sub(%r{<definedNames>.*</definedNames>}, "<definedNames/>")
+    end
+    out = write(bytes, [INPUT, 3, 2, 250])
     assert_includes content(out, WORKBOOK), '<definedNames/><calcPr fullCalcOnLoad="1"/><oleSize'
 
     extension = '<extLst><ext xmlns:x14="urn:x"><x14:definedNames/><x14:calcPr/></ext></extLst>'
@@ -130,41 +144,38 @@ class WriteXlsxValuesTest < Minitest::Test
 
   # As some .NET libraries write it.
   def test_a_workbook_with_prefixed_tags
-    parts = XlsxBuilder.parts
-    [WORKBOOK, SHEET1, SHEET2].each do |name|
-      parts[name] = parts[name].gsub(%r{<(/?)([a-zA-Z])}, '<\1x:\2').sub("xmlns=", "xmlns:x=")
+    bytes = workbook(WORKBOOK, SHEET1, SHEET2) do |xml|
+      xml.gsub(%r{<(/?)([a-zA-Z])}, '<\1x:\2').sub("xmlns=", "xmlns:x=")
     end
-    out = write(XlsxBuilder.zip(parts), [TOTAL, 2, 1, "a"], [TOTAL, 8, 1, 7])
+    out = write(bytes, [TOTAL, 2, 1, "a"], [TOTAL, 8, 1, 7])
     assert_includes content(out, SHEET2), '<x:row r="8"><x:c r="A8"><x:v>7</x:v></x:c></x:row></x:sheetData>'
     assert_includes content(out, WORKBOOK), '<x:calcPr calcId="191029" fullCalcOnLoad="1"/>'
     assert_equal ["a", 7.0], [2, 8].map { load(out).get_cell_value_by_index(TOTAL, _1, 1) }
   end
 
   def test_rows_and_cells_without_a_number_come_after_the_one_before
-    parts = XlsxBuilder.parts
-    parts[SHEET2] = parts[SHEET2].sub(%r{<sheetData>.*</sheetData>}m, "<sheetData><row><c/><c><v>1</v></c></row><row r=\"4\"/><row><c><v>2</v></c></row></sheetData>")
-    out = write(XlsxBuilder.zip(parts), [TOTAL, 1, 2, 10], [TOTAL, 1, 3, 11], [TOTAL, 3, 1, 12], [TOTAL, 5, 1, 13])
+    rows = '<row><c/><c><v>1</v></c></row><row r="4"/><row><c><v>2</v></c></row>'
+    bytes = workbook(SHEET2) { |xml| xml.sub(%r{<row.*</row>}, rows) }
+    out = write(bytes, [TOTAL, 1, 2, 10], [TOTAL, 1, 3, 11], [TOTAL, 3, 1, 12], [TOTAL, 5, 1, 13])
     assert_includes content(out, SHEET2), '<row><c/><c><v>10</v></c><c r="C1"><v>11</v></c></row><row r="3"><c r="A3"><v>12</v></c></row><row r="4"/><row><c><v>13</v></c></row>'
   end
 
-  # Which it doesn't allow, but it shouldn't end the process either.
+  # The format doesn't allow that, but it shouldn't end the process either.
   def test_a_dimension_after_the_cells
-    parts = XlsxBuilder.parts
-    parts[SHEET2] = parts[SHEET2].sub('<dimension ref="A1:D3"/>', "").sub("</sheetData>", '</sheetData><dimension ref="A1:D3"/>')
-    assert_includes content(write(XlsxBuilder.zip(parts), [TOTAL, 8, 1, 7]), SHEET2), '</row></sheetData><dimension ref="A1:D3"/>'
+    dimension = '<dimension ref="A1:D3"/>'
+    bytes = workbook(SHEET2) { |xml| xml.sub(dimension, "").sub("</sheetData>", "</sheetData>#{dimension}") }
+    assert_includes content(write(bytes, [TOTAL, 8, 1, 7]), SHEET2), "</row></sheetData>#{dimension}"
   end
 
   def test_a_form_control
     anchor = '<controls><control name="a" shapeId="1"><anchor><from><xdr:col xmlns:xdr="d">1</xdr:col><xdr:row xmlns:xdr="d">1</xdr:row></from></anchor></control></controls>'
-    parts = XlsxBuilder.parts
-    parts[SHEET2] = parts[SHEET2].sub("</worksheet>", "#{anchor}</worksheet>")
-    assert_includes content(write(XlsxBuilder.zip(parts), [TOTAL, 8, 1, 7]), SHEET2), "<v>7</v></c></row></sheetData>#{anchor}</worksheet>"
+    bytes = workbook(SHEET2) { |xml| xml.sub("</worksheet>", "#{anchor}</worksheet>") }
+    assert_includes content(write(bytes, [TOTAL, 8, 1, 7]), SHEET2), "<v>7</v></c></row></sheetData>#{anchor}</worksheet>"
   end
 
   def test_a_byte_order_mark
-    parts = XlsxBuilder.parts
-    [WORKBOOK, SHEET2].each { parts[_1] = "\uFEFF#{parts[_1]}" }
-    assert_equal 7.0, load(write(XlsxBuilder.zip(parts), [TOTAL, 2, 1, 7])).get_cell_value_by_index(TOTAL, 2, 1)
+    bytes = workbook(WORKBOOK, SHEET2) { |xml| "\uFEFF#{xml}" }
+    assert_equal 7.0, load(write(bytes, [TOTAL, 2, 1, 7])).get_cell_value_by_index(TOTAL, 2, 1)
   end
 
   def test_refuses_a_formula_cell
@@ -181,14 +192,12 @@ class WriteXlsxValuesTest < Minitest::Test
   end
 
   def test_refuses_a_file_it_cannot_write_to
-    sheet = XlsxBuilder.parts[SHEET2]
     {
-      "Total: it has no place for cells" => sheet.sub(%r{<sheetData>.*</sheetData>}m, ""),
-      "Total: its cells aren't numbered in order" => sheet.sub(%r{(<c r="A2".*?</c>)(<c r="B2".*?</c>)}, '\2\1'),
-      "Total: its rows aren't numbered in order" => sheet.sub(%r{(<row r="2".*?</row>)(<row r="3".*?</row>)}, '\2\1')
-    }.each do |problem, xml|
-      refute_equal sheet, xml
-      assert_refuses problem, XlsxBuilder.zip(XlsxBuilder.parts.merge(SHEET2 => xml)), [TOTAL, 8, 1, 1]
+      "Total: it has no place for cells" => [%r{<sheetData>.*</sheetData>}, ""],
+      "Total: its cells aren't numbered in order" => [%r{(<c r="A2".*?</c>)(<c r="B2".*?</c>)}, '\2\1'],
+      "Total: its rows aren't numbered in order" => [%r{(<row r="2".*?</row>)(<row r="3".*?</row>)}, '\2\1']
+    }.each do |problem, change|
+      assert_refuses problem, workbook(SHEET2) { |xml| xml.sub(*change) }, [TOTAL, 8, 1, 1]
     end
     encrypted = workbook
     encrypted.setbyte(encrypted.rindex("PK\x01\x02".b) + 8, 1)
@@ -198,9 +207,8 @@ class WriteXlsxValuesTest < Minitest::Test
 
   # Two sheets that share a file would both change, or lose one of the values.
   def test_refuses_sheets_that_share_a_file
-    parts = XlsxBuilder.parts
-    parts[WORKBOOK] = parts[WORKBOOK].sub('r:id="rId1"', 'r:id="rId2"')
-    assert_refuses 'sheet "Total" has no file of its own: xl/worksheets/sheet2.xml', XlsxBuilder.zip(parts), [INPUT, 2, 1, 1]
+    bytes = workbook(WORKBOOK) { |xml| xml.sub('r:id="rId1"', 'r:id="rId2"') }
+    assert_refuses 'sheet "Total" has no file of its own: xl/worksheets/sheet2.xml', bytes, [INPUT, 2, 1, 1]
   end
 
   # Writing into the file and loading it gives what the engine has after loading
