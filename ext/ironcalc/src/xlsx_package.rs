@@ -158,7 +158,10 @@ pub(crate) fn table_files(archive: &mut Archive, sheet_file: &str) -> Result<Vec
     }
     let rels: Vec<Relationship> = read_tags(archive, &rels, "Relationship")?;
     let tables = rels.iter().filter(|rel| rel.kind.ends_with("/table"));
-    Ok(tables.map(|rel| resolve(folder, &rel.target)).collect())
+    let files = tables.map(|rel| resolve(folder, &rel.target));
+    // Reading a large table again for every link to it could take minutes.
+    let mut seen = HashSet::new();
+    Ok(files.filter(|file| seen.insert(file.clone())).collect())
 }
 
 /// The path in the zip of a file that is given as seen from a folder.
