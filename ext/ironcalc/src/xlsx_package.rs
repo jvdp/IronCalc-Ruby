@@ -41,7 +41,7 @@ pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
     let files = files(&mut archive).map_err(|e| format!("not a readable zip: {e}"))?;
     let (sheets, unreadable) = match worksheets(&mut archive, &files) {
         Ok(sheets) => (sheets, None),
-        // It can quote names from the file.
+        // It can quote a name of any length from the file.
         Err(problem) => (
             Vec::new(),
             Some(problem.chars().take(MAX_MESSAGE).collect()),
@@ -114,8 +114,8 @@ fn find_tags<T: DeserializeOwned>(xml: impl BufRead, tag: &str) -> Result<Vec<T>
     }
 }
 
-/// The worksheets in the order the engine loads them. No two share a file: a
-/// small xlsx could repeat a long file name very often.
+/// The worksheets in the order the engine loads them. No two share a file, or
+/// a small xlsx could repeat a long file name until memory runs out.
 fn worksheets(archive: &mut Archive, files: &[File]) -> Result<Vec<Sheet>, String> {
     let rels: Vec<Relationship> = read_tags(archive, WORKBOOK_RELS, "Relationship")?;
     let rels = rels.into_iter().map(|r| (r.id.clone(), r)).collect();

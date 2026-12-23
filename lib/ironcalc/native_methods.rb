@@ -169,22 +169,21 @@ module IronCalc
 
   # @!method inspect_xlsx(bytes)
   #   @!scope class
-  #   What an xlsx file holds, read without loading it. An xlsx is a zip of
-  #   files: one for the workbook, one for each sheet, the pictures, and so on.
+  #   What an xlsx file holds, without loading it. Use it to check a file you
+  #   don't trust: a small xlsx can unpack to more than fits in memory.
   #
-  #   - +files+: each file in the zip as +{name:, size:, compressed_size:}+.
-  #     +size+ is the most it can unpack to: reading stops with an error past it.
-  #   - +sheets+: each worksheet as +{name:, file:}+, +file+ being the name of
-  #     the file that holds it. Empty if they can't be read.
-  #   - +problems+: duplicate files in the zip, or why the sheets can't be read:
-  #     a missing or damaged file, one over 32 MB, or a sheet without a file of
-  #     its own. A load can still fail when this is empty, as the sheets
-  #     themselves aren't read.
+  #     IronCalc.inspect_xlsx(bytes)[:files].sum { _1[:size] }
+  #
+  #   - +files+: the files inside the xlsx, which is a zip, as
+  #     +{name:, size:, compressed_size:}+, in bytes. +size+ is unpacked.
+  #   - +sheets+: each worksheet as +{name:, file:}+. Empty if they can't be read.
+  #   - +problems+: why the sheets can't be read, or that the zip has duplicate
+  #     files. A load can still fail when this is empty: the contents of the
+  #     sheets aren't checked.
   #
   #   @param bytes [String] binary xlsx bytes
   #   @return [Hash] +{files:, sheets:, problems:}+
-  #   @raise [IronCalc::Error] if the bytes aren't a zip in which every file can
-  #     be found
+  #   @raise [IronCalc::Error] if the bytes aren't a readable zip
 
   # @!method parse_reference_a1(reference)
   #   @!scope class

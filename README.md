@@ -172,6 +172,10 @@ spreadsheet application should open. The constructors take
 `(name_or_path, locale, tz, language_id)`, except that the bytes variants take
 the bytes first, and the icalc ones need only the language.
 
+To check an xlsx you don't trust before loading it, `inspect_xlsx(bytes)` lists
+the files in it with their unpacked sizes, and its sheets: a small xlsx can
+unpack to more than fits in memory.
+
 Loading releases Ruby's global lock, so other threads keep running and several
 workbooks can load in parallel.
 
@@ -187,9 +191,8 @@ IronCalc.parse_reference_a1("$B3")     # => {row: 3, column: 2, absolute_row: fa
 IronCalc.quote_name("My Sheet")        # => "'My Sheet'"
 ```
 
-Also `parse_reference_r1c1`, the `is_valid_*` checks, `get_supported_locales`,
-`get_all_timezones`, and `inspect_xlsx`, which lists the files, sheets and
-problems of an xlsx file without loading it; see the [`IronCalc` module](https://jvdp.github.io/IronCalc-Ruby/IronCalc.html).
+Also `parse_reference_r1c1`, the `is_valid_*` checks, `get_supported_locales`
+and `get_all_timezones`; see the [`IronCalc` module](https://jvdp.github.io/IronCalc-Ruby/IronCalc.html).
 
 Errors raised by the engine surface as `IronCalc::Error`.
 

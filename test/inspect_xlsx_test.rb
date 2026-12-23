@@ -8,7 +8,6 @@ class InspectXlsxTest < Minitest::Test
     IronCalc.inspect_xlsx(XlsxBuilder.zip(parts))
   end
 
-  # The sheets can't be read, and the problems say why. The rest is reported.
   def assert_unreadable(problem, bytes)
     inspection = IronCalc.inspect_xlsx(bytes)
     assert_equal [problem], inspection[:problems]
@@ -154,7 +153,6 @@ class InspectXlsxTest < Minitest::Test
     assert_equal inspect_parts[:sheets], inspect_parts(parts)[:sheets]
   end
 
-  # Only spaces, so the zip is a thousandth of the size.
   def test_does_not_unpack_a_huge_workbook
     parts = XlsxBuilder.parts
     parts["xl/workbook.xml"] = parts["xl/workbook.xml"].sub("<sheets>", "#{" " * (32 << 20)}<sheets>")
@@ -162,7 +160,6 @@ class InspectXlsxTest < Minitest::Test
     assert_unreadable "xl/_rels/workbook.xml.rels is larger than 32 MB", XlsxBuilder.with_huge_rels(XlsxBuilder.zip(XlsxBuilder.parts))
   end
 
-  # Which makes the declared size an upper limit.
   def test_does_not_read_a_file_past_its_declared_size
     bytes = XlsxBuilder.zip(XlsxBuilder.parts)
     entry = bytes.rindex("xl/workbook.xml".b) - 46

@@ -1,10 +1,10 @@
 require "zlib"
 
 # Builds a small synthetic xlsx in memory for the inspect_xlsx tests: two
-# worksheets, shared strings, formulas with cached values and a
-# calcChain, a list validation, an autofilter, a picture (drawing and PNG),
-# sheet protection with unlocked inputs, workbook protection, a date column, a
-# column style, a defined name, a merged range and an array formula.
+# worksheets, shared strings, formulas with cached values and a calcChain, a
+# list validation, an autofilter, a picture (drawing and PNG), sheet protection
+# with unlocked inputs, workbook protection, a date column, a column style, a
+# defined name, a merged range and an array formula.
 module XlsxBuilder
   X = %(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n)
   NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' \
@@ -16,7 +16,7 @@ module XlsxBuilder
   # The parts of the workbook, { name => content }, in zip order. Keyword
   # arguments replace whole parts or the first sheet's pieces.
   def parts(input_rows: input_rows_xml, protection: '<sheetProtection sheet="1" objects="1" scenarios="1" autoFilter="0"/>',
-    calc_pr: '<calcPr calcId="191029"/>', extra_sheet1: "")
+    calc_pr: '<calcPr calcId="191029"/>')
     {
       "[Content_Types].xml" => X + <<~XML.delete("\n"),
         <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -101,7 +101,6 @@ module XlsxBuilder
         <dataValidations count="1"><dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="A2:A10"><formula1>"high,low"</formula1></dataValidation></dataValidations>
         <pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
         <drawing r:id="rId1"/>
-        #{extra_sheet1}
         </worksheet>
       XML
       "xl/worksheets/_rels/sheet1.xml.rels" => X + %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">) +
@@ -155,10 +154,8 @@ module XlsxBuilder
       chunk.call("IDAT", Zlib::Deflate.deflate("\x00\xff\x00\x00".b)) + chunk.call("IEND", "")
   end
 
-  # A zip of `parts`: images stored, the rest deflated; with `descriptors`,
-  # every entry is written the way a streaming writer does, its CRC and sizes
-  # in a data descriptor after the data.
-  def zip(parts, descriptors: false, comment: "")
+  # A zip of `parts`: images stored, the rest deflated.
+  def zip(parts)
     out = +"".b
     central = +"".b
     parts.each do |name, content|
@@ -168,17 +165,15 @@ module XlsxBuilder
       data = stored ? content : Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).then { |z| z.deflate(content, Zlib::FINISH).tap { z.close } }
       method = stored ? 0 : 8
       crc = Zlib.crc32(content)
-      flags = descriptors ? 0x0808 : 0x0800
+      flags = 0x0800
       offset = out.bytesize
-      header = descriptors ? [crc, data.bytesize, content.bytesize].map { 0 } : [crc, data.bytesize, content.bytesize]
-      out << [0x04034b50, 20, flags, method, 0, 0x5A21, *header, name.bytesize, 0].pack("VvvvvvVVVvv") << name << data
-      out << [0x08074b50, crc, data.bytesize, content.bytesize].pack("VVVV") if descriptors
+      out << [0x04034b50, 20, flags, method, 0, 0x5A21, crc, data.bytesize, content.bytesize, name.bytesize, 0].pack("VvvvvvVVVvv") << name << data
       central << [0x02014b50, 20, 20, flags, method, 0, 0x5A21, crc, data.bytesize, content.bytesize,
         name.bytesize, 0, 0, 0, 0, 0, offset].pack("VvvvvvvVVVvvvvvVV") << name
     end
     cd_offset = out.bytesize
     out << central
-    out << [0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, cd_offset, comment.bytesize].pack("VvvvvVVv") << comment.b
+    out << [0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, cd_offset, 0].pack("VvvvvVVv")
   end
 
   # The zip with the inflated size of the workbook rels declared as 2^62, in a
