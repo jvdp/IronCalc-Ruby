@@ -16,25 +16,30 @@ pub(crate) fn check(
         true => locked_styles(archive)?,
         false => Vec::new(),
     };
-    let is_locked = |cell| locked.get(sheet.style(cell)).copied().unwrap_or(true);
-    let cells = values.iter();
-    for cell in cells.flat_map(|(row, values)| values.keys().map(|column| (*row, *column))) {
-        let problem = if sheet.holds_formula(cell) {
-            "holds a formula"
-        } else if covers(&sheet.merged, cell) {
-            "is inside a merged range"
-        } else if covers(&sheet.arrays, cell) {
-            "is inside an array formula's range"
-        } else if headers.iter().any(|header| contains(header, cell)) {
-            "is a table's column header"
-        } else if sheet.is_protected && is_locked(cell) {
-            "is locked on a protected sheet"
-        } else {
-            continue;
-        };
-        return Err(format!("{} {problem}", cell_name(cell)).into());
+    for (row, values) in values {
+        for column in values.keys() {
+            check_cell((*row, *column), sheet, &headers, &locked)?;
+        }
     }
     Ok(())
+}
+
+fn check_cell(cell: Position, sheet: &Sheet, headers: &[Area], locked: &[bool]) -> Result<()> {
+    let in_merged = covers(&sheet.merged, cell);
+    let in_array = covers(&sheet.arrays, cell);
+    let in_header = headers.iter().any(|header| contains(header, cell));
+    let is_locked = sheet.is_protected && locked.get(sheet.style(cell)).copied().unwrap_or(true);
+    let problems = [
+        (sheet.holds_formula(cell), "holds a formula"),
+        (in_merged, "is inside a merged range"),
+        (in_array, "is inside an array formula's range"),
+        (in_header, "is a table's column header"),
+        (is_locked, "is locked on a protected sheet"),
+    ];
+    match problems.iter().find(|(applies, _)| *applies) {
+        Some((_, problem)) => Err(format!("{} {problem}", cell_name(cell)).into()),
+        None => Ok(()),
+    }
 }
 
 /// Whether the cell is in one of the areas, but isn't the first cell of it.
