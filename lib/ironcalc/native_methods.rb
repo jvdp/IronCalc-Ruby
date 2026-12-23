@@ -199,6 +199,7 @@ module IronCalc
   #   A cell keeps its style; a new one takes that of its row or column. The
   #   results of formulas aren't updated: Excel recalculates them when it opens
   #   the file, but other programs, such as LibreOffice, can show the old ones.
+  #   A pivot table keeps its old numbers until it's refreshed.
   #
   #   @param bytes [String] binary xlsx bytes
   #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+. +sheet+ is
