@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::xlsx_package::{read, read_tags, Archive, Relationship};
+use crate::xlsx_package::{read, read_tags, table_files, Archive};
 use crate::xlsx_sheet::{cell_name, parse_area, Area, Position, Result, Sheet, Values};
 
 /// Refuses values that would get lost, that would damage the file, or that
@@ -60,16 +60,10 @@ struct Table {
     header_rows: Option<i32>,
 }
 
-fn table_headers(archive: &mut Archive, sheet: &str) -> Result<Vec<Area>> {
-    let (folder, name) = sheet.rsplit_once('/').unwrap_or_default();
-    let rels = format!("{folder}/_rels/{name}.rels");
-    if archive.index_for_name(&rels).is_none() {
-        return Ok(Vec::new());
-    }
+fn table_headers(archive: &mut Archive, sheet_file: &str) -> Result<Vec<Area>> {
     let mut headers = Vec::new();
-    let rels: Vec<Relationship> = read_tags(archive, &rels, "Relationship")?;
-    for rel in rels.iter().filter(|rel| rel.kind.ends_with("/table")) {
-        let tables: Vec<Table> = read_tags(archive, &resolve(folder, &rel.target), "table")?;
+    for file in table_files(archive, sheet_file)? {
+        let tables: Vec<Table> = read_tags(archive, &file, "table")?;
         for table in tables {
             let (first, last) = parse_area(&table.area).ok_or("it has a table without a range")?;
             let last_row = first.0 + table.header_rows.unwrap_or(1) - 1;
@@ -77,21 +71,6 @@ fn table_headers(archive: &mut Archive, sheet: &str) -> Result<Vec<Area>> {
         }
     }
     Ok(headers)
-}
-
-/// The path in the zip of a file that is given as seen from a folder.
-fn resolve(folder: &str, target: &str) -> String {
-    if let Some(absolute) = target.strip_prefix('/') {
-        return absolute.to_string();
-    }
-    let mut path: Vec<&str> = folder.split('/').collect();
-    for step in target.split('/') {
-        match step {
-            ".." => drop(path.pop()),
-            step => path.push(step),
-        }
-    }
-    path.join("/")
 }
 
 #[derive(Deserialize)]

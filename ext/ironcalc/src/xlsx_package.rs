@@ -78,13 +78,13 @@ struct SheetTag {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Relationship {
+struct Relationship {
     #[serde(rename = "Id")]
     id: String,
     #[serde(rename = "Type")]
-    pub(crate) kind: String,
+    kind: String,
     #[serde(rename = "Target")]
-    pub(crate) target: String,
+    target: String,
 }
 
 pub(crate) fn read(archive: &mut Archive, file: &str) -> Result<String, String> {
@@ -147,4 +147,31 @@ fn worksheet(
         .kind
         .ends_with("worksheet")
         .then_some(Sheet { name, file }))
+}
+
+/// The files of a sheet's tables.
+pub(crate) fn table_files(archive: &mut Archive, sheet_file: &str) -> Result<Vec<String>, String> {
+    let (folder, name) = sheet_file.rsplit_once('/').unwrap_or_default();
+    let rels = format!("{folder}/_rels/{name}.rels");
+    if archive.index_for_name(&rels).is_none() {
+        return Ok(Vec::new());
+    }
+    let rels: Vec<Relationship> = read_tags(archive, &rels, "Relationship")?;
+    let tables = rels.iter().filter(|rel| rel.kind.ends_with("/table"));
+    Ok(tables.map(|rel| resolve(folder, &rel.target)).collect())
+}
+
+/// The path in the zip of a file that is given as seen from a folder.
+fn resolve(folder: &str, target: &str) -> String {
+    if let Some(absolute) = target.strip_prefix('/') {
+        return absolute.to_string();
+    }
+    let mut path: Vec<&str> = folder.split('/').collect();
+    for step in target.split('/') {
+        match step {
+            ".." => drop(path.pop()),
+            step => path.push(step),
+        }
+    }
+    path.join("/")
 }
