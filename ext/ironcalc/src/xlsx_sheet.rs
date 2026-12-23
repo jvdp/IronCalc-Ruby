@@ -175,7 +175,7 @@ impl Sheet<'_> {
     fn new_cell(&self, cell: Position, value: &Value, row_style: Option<&String>) -> String {
         let style = row_style.or(self.column_style(cell.1));
         let style = style.map_or(String::new(), |s| format!(r#" s="{s}""#));
-        let tag = format!(r#"{}c r="{}"{style}"#, self.prefix, name(cell));
+        let tag = format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(cell));
         self.cell(&tag, value)
     }
 
@@ -183,7 +183,7 @@ impl Sheet<'_> {
         let mut tags = Tags::new(old);
         let tag = tags.next().ok_or("it has a tag missing")??;
         if tags.flatten().any(|tag| tag.name() == "f") {
-            return Err(format!("{} holds a formula", name(cell)).into());
+            return Err(format!("{} holds a formula", cell_name(cell)).into());
         }
         Ok(self.cell(&tag.without(&["t", "vm"]), value))
     }
@@ -212,20 +212,21 @@ impl Sheet<'_> {
 /// Writes the characters XML can't hold as Excel's `_xHHHH_`, and the first
 /// underscore of text that looks like one as `_x005F_`.
 fn encode(text: &str) -> String {
-    let looks_encoded = |at: usize| {
-        let rest = &text.as_bytes()[at..];
-        rest.starts_with(b"_x")
-            && rest.get(6) == Some(&b'_')
-            && rest[2..6].iter().all(u8::is_ascii_hexdigit)
-    };
-    let encode = |(at, c): (usize, char)| match c {
-        '_' if looks_encoded(at) => "_x005F_".to_string(),
+    let encoded = |(at, c): (usize, char)| match c {
+        '_' if looks_encoded(&text[at..]) => "_x005F_".to_string(),
         '\t' | '\n' | '\r' | ' '..='\u{FFFD}' | '\u{10000}'.. => c.to_string(),
         _ => format!("_x{:04X}_", c as u32),
     };
-    text.char_indices().map(encode).collect()
+    text.char_indices().map(encoded).collect()
 }
 
-fn name((row, column): Position) -> String {
+fn looks_encoded(text: &str) -> bool {
+    let text = text.as_bytes();
+    text.starts_with(b"_x")
+        && text.get(6) == Some(&b'_')
+        && text[2..6].iter().all(u8::is_ascii_hexdigit)
+}
+
+fn cell_name((row, column): Position) -> String {
     format!("{}{row}", number_to_column(column).unwrap_or_default())
 }
