@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::xlsx_sheet::{area, cell_position, row_number, Area, Result};
-use crate::xml::{Edit, Tags};
+use crate::xml::{Edit, Tag, Tags};
 
 /// The XML of a sheet without the stored results of its formulas, so that a
 /// program calculates them when it opens the file. Those of a data table stay,
@@ -10,39 +10,64 @@ pub(crate) fn without_results(xml: &str) -> Result<String> {
     let mut edit = Edit::new(xml);
     let mut arrays: Vec<Area> = Vec::new();
     let mut at = (0, 0);
-    let mut cell = None;
-    let mut is_result = false;
-    let mut empty = String::new();
-    let mut value = 0..0;
+    let mut cell = Cell::default();
     for tag in Tags::new(xml) {
         let tag = tag?;
-        let Range { start, end } = tag.range;
         match (tag.name(), tag.is_end) {
             ("row", false) => at = (row_number(&tag, at.0)?, 0),
             ("c", false) => {
                 at = cell_position(&tag, at)?;
-                is_result = arrays.iter().any(|area| area.contains(at));
-                value = 0..0;
-                empty.clear();
-                cell = Some(tag);
-            }
-            ("f", false) => {
-                let kind = tag.attribute("t").unwrap_or_default();
-                is_result = kind != "dataTable";
-                // Some programs keep an empty text as the result.
-                empty = format!("<{0}v></{0}v>", tag.prefix);
-                arrays.extend(area(&tag).filter(|_| kind == "array"));
-            }
-            ("v", false) => value = start..end,
-            ("v", true) => value.end = end,
-            ("c", true) if is_result && !value.is_empty() => {
-                if let Some(cell) = &cell {
-                    edit.replace(&cell.range, &format!("<{}>", cell.without(&["t", "vm"])));
-                    edit.replace(&value, &empty);
+                cell = Cell {
+                    start: Some(tag),
+                    is_filled: arrays.iter().any(|area| area.contains(at)),
+                    ..Default::default()
                 }
             }
+            ("f", false) => {
+                if is_kind(&tag, "array") {
+                    arrays.extend(area(&tag));
+                }
+                cell.formula = Some(tag);
+            }
+            ("v", false) => cell.value = tag.range,
+            ("v", true) => cell.value.end = tag.range.end,
+            ("c", true) if !cell.value.is_empty() => cell.leave_out_result(&mut edit),
             _ => {}
         }
     }
     Ok(edit.finish()?)
+}
+
+fn is_kind(formula: &Tag, kind: &str) -> bool {
+    formula.attribute("t").as_deref() == Some(kind)
+}
+
+#[derive(Default)]
+struct Cell<'a> {
+    start: Option<Tag<'a>>,
+    /// Whether the array formula of another cell fills it.
+    is_filled: bool,
+    formula: Option<Tag<'a>>,
+    /// Where its `<v>` is.
+    value: Range<usize>,
+}
+
+impl Cell<'_> {
+    fn leave_out_result(&self, edit: &mut Edit) {
+        if let (Some(start), Some(new_value)) = (&self.start, self.new_value()) {
+            edit.replace(&start.range, &format!("<{}>", start.without(&["t", "vm"])));
+            edit.replace(&self.value, &new_value);
+        }
+    }
+
+    /// What its `<v>` becomes, unless that stays as it is.
+    fn new_value(&self) -> Option<String> {
+        match &self.formula {
+            Some(formula) if is_kind(formula, "dataTable") => None,
+            // Some programs keep an empty text as the result.
+            Some(formula) => Some(format!("<{0}v></{0}v>", formula.prefix)),
+            None if self.is_filled => Some(String::new()),
+            None => None,
+        }
+    }
 }
