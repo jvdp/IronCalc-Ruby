@@ -179,11 +179,7 @@ impl Sheet<'_> {
     }
 
     fn fill_in_cell(&self, cell: &Element, at: Position, value: &Value) -> Result<String> {
-        let style = cell.attribute("s");
-        match self
-            .refusals
-            .problem(at, Some(cell), style.as_deref(), value)?
-        {
+        match self.refusals.problem(cell, at, value)? {
             Some(problem) => Err(format!("{} {problem}", cell_name(at)).into()),
             None => Ok(with_value(cell, value)),
         }
