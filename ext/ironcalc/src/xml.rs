@@ -140,6 +140,16 @@ fn next_piece<'a>(xml: &'a str, reader: &mut Reader<&'a [u8]>) -> Result<Option<
 }
 
 impl Element<'_> {
+    /// An empty element that isn't in the XML yet, from its name and attributes.
+    pub(crate) fn new(tag: String) -> Element<'static> {
+        let name_length = tag.find(' ').unwrap_or(tag.len());
+        Element {
+            tag: BytesStart::from_content(tag, name_length),
+            xml: "",
+            content: "",
+        }
+    }
+
     fn full_name(&self) -> &str {
         self.tag.name().0
     }
