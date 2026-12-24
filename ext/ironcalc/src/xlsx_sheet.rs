@@ -51,6 +51,7 @@ pub(crate) fn write_values(sheet: &Sheet, values: Values) -> Result<String> {
     let p = sheet.prefix;
     let mut edit = Edit::new(sheet.xml);
     edit.replace(&sheet.dimension, "");
+    // An empty sheet has a `<sheetData/>`, which has to be opened for the rows.
     edit.replace(
         &start_of_rows.range,
         &format!("<{}>", start_of_rows.without(&[])),
@@ -67,20 +68,35 @@ pub(crate) fn write_values(sheet: &Sheet, values: Values) -> Result<String> {
     Ok(edit.finish()?)
 }
 
-/// Where things are in the XML of a sheet.
+/// Where things are in the XML of a sheet, which looks like this:
+///
+/// ```xml
+/// <worksheet>
+///   <dimension ref="A1:B1"/>
+///   <cols><col min="2" max="3" style="4"/></cols>
+///   <sheetData>
+///     <row r="1" spans="1:2">
+///       <c r="A1" s="4"><v>250</v></c>
+///       <c r="B1" t="b"><v>1</v></c>
+///     </row>
+///   </sheetData>
+/// </worksheet>
+/// ```
+///
+/// `r` is the place of a row or cell, `s` the number of its style and `t` the
+/// type of the value.
 #[derive(Default)]
 pub(crate) struct Sheet<'a> {
     xml: &'a str,
     prefix: &'a str,
-    /// The columns and the style of the `<col>` tags.
+    /// The columns that each `<col>` is about, and their style.
     column_styles: Vec<(RangeInclusive<i32>, String)>,
-    /// Where each row starts.
     row_starts: BTreeMap<i32, usize>,
     /// The start tags of the rows that get values.
     rows: BTreeMap<i32, Tag<'a>>,
-    /// The cells of those rows.
+    /// Where the cells of those rows are.
     cells: BTreeMap<Position, Range<usize>>,
-    /// Left out of the result, as new cells can be outside it.
+    /// Left out when writing: it is optional, and new cells can be outside it.
     dimension: Range<usize>,
     start_of_rows: Option<Tag<'a>>,
     end_of_rows: usize,
@@ -100,7 +116,7 @@ pub(crate) fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>>
     for tag in Tags::new(xml) {
         let tag = tag?;
         let Range { start, end } = tag.range;
-        // An edit can't go back to a dimension after the rows.
+        // `Edit` goes from front to back, so a dimension after the rows stays.
         let has_rows = sheet.start_of_rows.is_some();
         match (tag.name(), tag.is_end) {
             ("worksheet", false) => sheet.prefix = tag.prefix,
@@ -207,6 +223,7 @@ impl Sheet<'_> {
 
     /// The style of the row or else the column.
     fn new_style(&self, (row, column): Position) -> Option<String> {
+        // The style of a row only applies with `customFormat`.
         let row = self.rows.get(&row).filter(|r| r.is_true("customFormat"));
         let style = row.map(|row| row.attribute("s").unwrap_or("0".to_string()));
         style.or(self.column_style(column).cloned())
@@ -221,6 +238,7 @@ impl Sheet<'_> {
     }
 
     fn change_row(&self, edit: &mut Edit, row: i32, tag: &Tag, values: RowValues) -> Result<()> {
+        // `spans` is optional too, and new cells can be outside it.
         edit.replace(&tag.range, &format!("<{}>", tag.without(&["spans"])));
         for (column, value) in values {
             let cell = (row, column);
@@ -261,7 +279,7 @@ impl Sheet<'_> {
 
     fn changed_cell(&self, cell: Position, value: &Value) -> Result<String> {
         let tag = self.tags(cell).next().ok_or("it has a tag missing")?;
-        // The type and the metadata belong to the old value.
+        // `t` and `vm` are the type and the metadata of the old value.
         Ok(self.cell(&tag.without(&["t", "vm"]), value))
     }
 
@@ -273,7 +291,7 @@ impl Sheet<'_> {
             Value::Bool(value) => (r#" t="b""#, plain(if *value { "1" } else { "0" })),
             // `{value}` would write all the zeros of 1e300.
             Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
-            // The engine doesn't decode `_xHHHH_` in inline text.
+            // The engine doesn't decode text of the type `inlineStr`.
             Value::Text(text) if encode(text) != *text => {
                 (r#" t="str""#, plain(&partial_escape(encode(text))))
             }
@@ -287,8 +305,9 @@ impl Sheet<'_> {
     }
 }
 
-/// Writes the characters XML can't hold as Excel's `_xHHHH_`, and the first
-/// underscore of text that looks like one as `_x005F_`.
+/// Writes characters that XML can't hold the way Excel does: a bell becomes
+/// `_x0007_`. Text that already looks like that gets its underscore encoded, so
+/// `_x0041_` becomes `_x005F_x0041_`.
 fn encode(text: &str) -> String {
     let encoded = |(at, c): (usize, char)| match c {
         '_' if looks_encoded(&text[at..]) => "_x005F_".to_string(),

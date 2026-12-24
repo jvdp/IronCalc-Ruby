@@ -154,7 +154,7 @@ fn replace_files(mut archive: Archive, changed: &HashMap<String, String>) -> Res
     Ok(writer.finish()?.into_inner())
 }
 
-/// The elements of a workbook that a `<calcPr>` can follow directly.
+/// The tags that have to come before `<calcPr>` in a workbook.
 const BEFORE_CALC_PR: [&str; 4] = [
     "sheets",
     "functionGroups",
@@ -162,6 +162,7 @@ const BEFORE_CALC_PR: [&str; 4] = [
     "definedNames",
 ];
 
+/// The XML of the workbook with the setting that makes Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
     let mut edit = Edit::new(xml);
     // `inspect` has read the whole workbook, so its tags have no errors.
