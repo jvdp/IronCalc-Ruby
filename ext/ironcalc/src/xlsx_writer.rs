@@ -9,7 +9,7 @@ use crate::xlsx_package::{inspect, read, Archive, Sheet, WORKBOOK};
 use crate::xlsx_refusals::Refusals;
 use crate::xlsx_results::without_results;
 use crate::xlsx_sheet::{write_values, Value, Values};
-use crate::xml::{elements, replace_elements, Element, Result};
+use crate::xml::{children, elements, replace_elements, Element, Result};
 
 #[derive(Deserialize)]
 pub(crate) struct Cell {
@@ -91,9 +91,7 @@ fn open(package: &[u8]) -> Result<Archive<'_>> {
 /// Whether formulas can use their own previous result, which then is data.
 fn is_iterative(xml: &str) -> Result<bool> {
     let is_iterative = |element: &Element| element.name() == "calcPr" && element.is_true("iterate");
-    let workbook = elements(xml)?;
-    let content = elements(workbook.first().map_or("", |workbook| workbook.content))?;
-    Ok(content.iter().any(is_iterative))
+    Ok(children(xml)?.iter().any(is_iterative))
 }
 
 /// Changes every sheet, not only those that get values.

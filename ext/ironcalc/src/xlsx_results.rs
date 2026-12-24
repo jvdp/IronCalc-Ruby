@@ -1,19 +1,16 @@
 use crate::xlsx_refusals::Area;
 use crate::xlsx_sheet::{column_number, row_number};
-use crate::xml::{elements, replace_elements, Element, Result};
+use crate::xml::{elements, replace_children, replace_elements, Element, Result};
 
 /// The XML of a sheet without the stored results of its formulas, so that a
 /// program calculates them when it opens the file. Those of a data table stay,
 /// as few programs can calculate one.
 pub(crate) fn without_results(xml: &str) -> Result<String> {
-    replace_elements(xml, |worksheet| {
-        let content = replace_elements(worksheet.content, |element| match element.name() {
-            "sheetData" if !element.content.is_empty() => {
-                Ok(Some(element.with_content(&rows(element.content)?)))
-            }
-            _ => Ok(None),
-        })?;
-        Ok(Some(worksheet.with_content(&content)))
+    replace_children(xml, |element| match element.name() {
+        "sheetData" if !element.content.is_empty() => {
+            Ok(Some(element.with_content(&rows(element.content)?)))
+        }
+        _ => Ok(None),
     })
 }
 
