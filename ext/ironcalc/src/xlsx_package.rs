@@ -87,6 +87,8 @@ struct Relationship {
     target: String,
 }
 
+/// The text of a file in the zip, without the byte order mark that some
+/// programs put in front.
 pub(crate) fn read(archive: &mut Archive, file: &str) -> Result<String, String> {
     let zipped = archive.by_name(file).map_err(|e| format!("{file}: {e}"))?;
     let xml = io::read_to_string(zipped).map_err(|e| format!("{file}: {e}"))?;
