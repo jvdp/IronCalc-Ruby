@@ -69,8 +69,9 @@ fn check_cell(
 
 #[derive(Deserialize)]
 struct Table {
+    /// Missing in the extension that holds the alt text of a table.
     #[serde(rename = "ref")]
-    range: String,
+    range: Option<String>,
     #[serde(rename = "headerRowCount")]
     header_rows: Option<i32>,
 }
@@ -79,16 +80,18 @@ fn table_headers(archive: &mut Archive, sheet_file: &str) -> Result<Vec<Area>> {
     let mut headers = Vec::new();
     for file in related_files(archive, sheet_file, "/table")? {
         for table in read_tags::<Table>(archive, &file, "table")? {
-            headers.push(header(&table)?);
+            if let Some(range) = &table.range {
+                headers.push(header(range, table.header_rows)?);
+            }
         }
     }
     Ok(headers)
 }
 
-fn header(table: &Table) -> Result<Area> {
-    let mut area = parse_area(&table.range).ok_or("it has a table without a range")?;
+fn header(range: &str, rows: Option<i32>) -> Result<Area> {
+    let mut area = parse_area(range).ok_or("it has a table without a range")?;
     let first = *area.rows.start();
-    area.rows = first..=first.saturating_add(table.header_rows.unwrap_or(1)) - 1;
+    area.rows = first..=first.saturating_add(rows.unwrap_or(1)) - 1;
     Ok(area)
 }
 

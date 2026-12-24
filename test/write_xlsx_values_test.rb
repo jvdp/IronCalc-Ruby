@@ -244,6 +244,13 @@ class WriteXlsxValuesTest < Minitest::Test
     write(bytes, [sheet, 2, 1, 1], [sheet, 14, 1, 1], [sheet, 3, 3, 1])
   end
 
+  def test_a_table_with_alt_text
+    alt_text = '<extLst><ext uri="{504A1905-F514-4f6f-8877-14C23A59335A}" xmlns:x14="urn:x14"><x14:table altText="a"/></ext></extLst>'
+    bytes = with_table(padding: alt_text)
+    write(bytes, [TOTAL, 3, 2, 1])
+    assert_refuses "Total: B2 is a table's column header", bytes, [TOTAL, 2, 2, "x"]
+  end
+
   # One read of this table takes some milliseconds, a thousand take seconds.
   def test_many_links_to_a_table_take_no_time
     bytes = with_table(links: 1000, padding: " " * 5_000_000)
