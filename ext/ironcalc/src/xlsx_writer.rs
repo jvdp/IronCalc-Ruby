@@ -59,8 +59,10 @@ fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
         changes.files.insert(sheet.file.clone(), xml);
     }
     if !changes.files.is_empty() {
-        leave_out_results(&mut archive, &inspection.sheets, &mut changes.files)?;
         let xml = read(&mut archive, WORKBOOK)?;
+        if !is_iterative(&xml) {
+            leave_out_results(&mut archive, &inspection.sheets, &mut changes.files)?;
+        }
         let xml = recalculate_on_load(&xml)?;
         changes.files.insert(WORKBOOK.to_string(), xml);
     }
@@ -88,6 +90,12 @@ fn fill_in(
     let sheet = read_sheet(xml, &values)?;
     let problems = xlsx_refusals::problems(archive, file, &sheet, &values)?;
     Ok((write_values(&sheet, values)?, problems))
+}
+
+/// Whether formulas can use their own previous result, which then is data.
+fn is_iterative(workbook: &str) -> bool {
+    let mut tags = Tags::new(workbook).flatten();
+    tags.any(|tag| tag.name() == "calcPr" && tag.is_true("iterate"))
 }
 
 /// Changes every sheet, not only those that get values.

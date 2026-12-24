@@ -33,8 +33,9 @@ pub(crate) fn without_results(xml: &str) -> Result<String> {
                 }
                 cell.formula = Some(tag);
             }
-            ("v", false) => cell.value = tag.range,
-            ("v", true) => cell.value.end = tag.range.end,
+            ("f", true) if cell.has_empty_formula(tag.range.start) => cell.formula = None,
+            ("v" | "is", false) => cell.value = tag.range,
+            ("v" | "is", true) => cell.value.end = tag.range.end,
             ("c", true) if !cell.value.is_empty() => cell.leave_out_result(&mut edit),
             _ => {}
         }
@@ -52,11 +53,18 @@ struct Cell<'a> {
     /// Whether the array formula of another cell fills it.
     is_filled: bool,
     formula: Option<Tag<'a>>,
-    /// Where its `<v>` is.
+    /// Where its `<v>` or `<is>` is.
     value: Range<usize>,
 }
 
 impl Cell<'_> {
+    /// Whether its `<f>` says nothing. A shared formula can leave out its text,
+    /// and so can a cell that an array formula fills.
+    fn has_empty_formula(&self, end: usize) -> bool {
+        let formula = self.formula.as_ref();
+        !self.is_filled && formula.is_some_and(|f| end <= f.range.end && f.attribute("t").is_none())
+    }
+
     fn leave_out_result(&self, edit: &mut Edit) {
         if let (Some(start), Some(new_value)) = (&self.start, self.new_value()) {
             // With `t="str"`, Euro-Office and ONLYOFFICE keep an empty text.
@@ -65,7 +73,7 @@ impl Cell<'_> {
         }
     }
 
-    /// What its `<v>` becomes, unless that stays as it is.
+    /// What its value becomes, unless that stays as it is.
     fn new_value(&self) -> Option<String> {
         match &self.formula {
             Some(formula) if is_kind(formula, "dataTable") => None,

@@ -137,6 +137,25 @@ class WriteXlsxValuesTest < Minitest::Test
     end
   end
 
+  # Such as the date of the first entry, =IF(A1="","",IF(B1=0,NOW(),B1)).
+  def test_keeps_the_results_of_circular_formulas
+    bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", '<calcPr iterate="1"') }
+    assert_equal content(bytes, SHEET2), content(write(bytes, [INPUT, 3, 2, 1]), SHEET2)
+  end
+
+  def test_the_results_of_unusual_formulas
+    {
+      "<c r=\"A20\"><f/><v>5</v></c>" => "<c r=\"A20\"><f/><v>5</v></c>",
+      "<c r=\"A20\"><f></f><v>5</v></c>" => "<c r=\"A20\"><f></f><v>5</v></c>",
+      "<c r=\"A20\" t=\"inlineStr\"><f>A1</f><is><t>old</t></is></c>" => "<c r=\"A20\"><f>A1</f><v></v></c>",
+      "<c r=\"A20\"><f t=\"array\" ref=\"A20:B20\">C1:D1</f><v>5</v></c><c r=\"B20\"><f ca=\"1\"/><v>6</v></c>" =>
+        "<c r=\"A20\"><f t=\"array\" ref=\"A20:B20\">C1:D1</f><v></v></c><c r=\"B20\"><f ca=\"1\"/><v></v></c>"
+    }.each do |before, after|
+      bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData>", "<row r=\"20\">#{before}</row></sheetData>") }
+      assert_includes content(write(bytes, [INPUT, 3, 2, 1]), SHEET2), "<row r=\"20\">#{after}</row>"
+    end
+  end
+
   def test_keeps_the_results_when_nothing_changes
     assert_equal content(workbook, SHEET2), content(write(workbook), SHEET2)
   end
@@ -172,6 +191,7 @@ class WriteXlsxValuesTest < Minitest::Test
     end
     out = write(bytes, [TOTAL, 2, 1, "a"], [TOTAL, 8, 1, 7])
     assert_includes content(out, SHEET2), '<x:row r="8"><x:c r="A8"><x:v>7</x:v></x:c></x:row></x:sheetData>'
+    assert_includes content(out, SHEET2), "</x:f><x:v></x:v></x:c>"
     assert_includes content(out, WORKBOOK), '<x:calcPr calcId="191029" fullCalcOnLoad="1"/>'
     assert_equal ["a", 7.0], [2, 8].map { load(out).get_cell_value_by_index(TOTAL, _1, 1) }
   end
