@@ -115,25 +115,26 @@ class WriteXlsxValuesTest < Minitest::Test
         .sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>')
       assert_equal expected, content(out, SHEET1)
       # C3 is filled by the array formula in C2.
-      expected = without_results(content(before, SHEET2)).sub(%r{(<c r="C3">)<v>[^<]*</v>}, '\1')
+      expected = without_results(content(before, SHEET2)).sub('<c r="C3"><v>12</v></c>', '<c r="C3"></c>')
       assert_equal expected, content(out, SHEET2)
       assert out.end_with?("kept"), "the comment of the zip"
     end
   end
 
-  def without_results(xml)
-    xml.gsub(%r{(<c [^>]*?)(?: t="\w+")?>(<f.*?(?:</f>|/>))<v>[^<]*</v>}) { "#{$1}>#{$2}<v></v>" }
-  end
+  def without_results(xml) = xml.gsub(%r{</f><v>[^<]*</v>}, "</f><v></v>")
 
-  # The results of the data table stay.
   def test_leaves_out_the_results_of_formulas
-    cells = '<c r="A20" t="str" vm="1"><f>A1&amp;"x"</f><v>old</v></c><c r="B20" t="e"><f t="shared" si="0"/><v>#N/A</v></c>' \
-      '<c r="C20"><f>1</f></c><c r="D20"><f t="dataTable" ref="D20:D21" r1="A1"/><v>5</v></c>'
-    kept = '<c r="D21"><v>6</v></c>'
-    bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData>", "<row r=\"20\">#{cells}</row><row r=\"21\">#{kept}</row></sheetData>") }
-    out = content(write(bytes, [INPUT, 3, 2, 1]), SHEET2)
-    assert_includes out, '<c r="A20"><f>A1&amp;"x"</f><v></v></c><c r="B20"><f t="shared" si="0"/><v></v></c>'
-    assert_includes out, cells[/<c r="C20".*/] + "</row><row r=\"21\">" + kept
+    data_table = '<c r="A20"><f t="dataTable" ref="A20:B20" r1="A1"/><v>5</v></c><c r="B20"><v>6</v></c>'
+    {
+      '<c r="A20" t="str" vm="1"><f>A1&amp;"x"</f><v>old</v></c>' => '<c r="A20"><f>A1&amp;"x"</f><v></v></c>',
+      '<c r="A20" t="e"><f t="shared" si="0"/><v>#N/A</v></c>' => '<c r="A20"><f t="shared" si="0"/><v></v></c>',
+      '<c r="A20"><f>1</f></c>' => '<c r="A20"><f>1</f></c>',
+      data_table => data_table
+    }.each do |before, after|
+      bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData>", "<row r=\"20\">#{before}</row></sheetData>") }
+      out = write(bytes, [INPUT, 3, 2, 1])
+      assert_includes content(out, SHEET2), "<row r=\"20\">#{after}</row>"
+    end
   end
 
   def test_keeps_the_results_when_nothing_changes
