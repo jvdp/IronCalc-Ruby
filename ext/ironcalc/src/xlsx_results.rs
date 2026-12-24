@@ -14,7 +14,11 @@ pub(crate) fn without_results(xml: &str) -> Result<String> {
     for tag in Tags::new(xml) {
         let tag = tag?;
         match (tag.name(), tag.is_end) {
-            ("row", false) => at = (row_number(&tag, at.0)?, 0),
+            ("row", false) => {
+                at = (row_number(&tag, at.0)?, 0);
+                // Comparing every cell with thousands of them takes long.
+                arrays.retain(|area| *area.rows.end() >= at.0);
+            }
             ("c", false) => {
                 at = cell_position(&tag, at)?;
                 cell = Cell {
