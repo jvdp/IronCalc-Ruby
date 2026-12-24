@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::ops::RangeInclusive;
 
 use quick_xml::escape::partial_escape;
 use serde::Deserialize;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use crate::xml::{elements, replace_elements, Element, Result};
+use crate::xml::{elements, replace_children, replace_elements, Element, Result};
 
 #[derive(Deserialize)]
 #[serde(
@@ -41,29 +42,24 @@ type Position = (i32, i32);
 ///
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
-pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
-    let mut values = Some(values);
+pub(crate) fn write_values(xml: &str, mut values: Values) -> Result<String> {
     let mut sheet = Sheet::default();
-    let xml = replace_elements(xml, |worksheet| {
-        let content = replace_elements(worksheet.content, |element| match element.name() {
-            // It is optional, and new cells can be outside it.
-            "dimension" => Ok(Some(String::new())),
-            "cols" => {
-                sheet.column_styles = column_styles(element)?;
-                Ok(None)
-            }
-            "sheetData" => {
-                sheet.prefix = element.prefix().to_string();
-                let rows = values.take().map(|values| sheet.rows(element, values));
-                rows.transpose()
-            }
-            _ => Ok(None),
-        })?;
-        Ok(Some(worksheet.with_content(&content)))
+    let xml = replace_children(xml, |element| match element.name() {
+        // It is optional, and new cells can be outside it.
+        "dimension" => Ok(Some(String::new())),
+        "cols" => {
+            sheet.column_styles = column_styles(element)?;
+            Ok(None)
+        }
+        "sheetData" => {
+            sheet.prefix = element.prefix().to_string();
+            Ok(Some(sheet.rows(element, take(&mut values))?))
+        }
+        _ => Ok(None),
     })?;
-    match values {
-        Some(_) => Err("it has no place for cells".into()),
-        None => Ok(xml),
+    match values.is_empty() {
+        true => Ok(xml),
+        false => Err("it has no place for cells".into()),
     }
 }
 

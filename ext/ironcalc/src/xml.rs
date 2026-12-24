@@ -103,6 +103,18 @@ pub(crate) fn replace_elements(
     Ok(out)
 }
 
+/// As `replace_elements`, for the elements directly inside the root, such as
+/// `<sheetData>` in a sheet.
+pub(crate) fn replace_children(
+    xml: &str,
+    mut change: impl FnMut(&Element) -> Result<Option<String>>,
+) -> Result<String> {
+    replace_elements(xml, |root| {
+        let content = replace_elements(root.content, &mut change)?;
+        Ok(Some(root.with_content(&content)))
+    })
+}
+
 type Piece<'a> = (&'a str, Option<Element<'a>>);
 
 /// The next element, or what is between two, such as a line break.
