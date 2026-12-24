@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::ops::RangeInclusive;
 
 use quick_xml::escape::partial_escape;
@@ -6,7 +7,7 @@ use serde::Deserialize;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
 use crate::xlsx_refusals::Refusals;
-use crate::xml::{elements, replace_elements, Element, Result};
+use crate::xml::{elements, replace_children, replace_elements, Element, Result};
 
 #[derive(Deserialize)]
 #[serde(
@@ -43,33 +44,24 @@ pub(crate) type Position = (i32, i32);
 ///
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
-pub(crate) fn write_values(xml: &str, values: Values, refusals: &Refusals) -> Result<String> {
-    let mut values = Some(values);
+pub(crate) fn write_values(xml: &str, mut values: Values, refusals: &Refusals) -> Result<String> {
     let mut sheet = Sheet {
-        prefix: String::new(),
         column_styles: Vec::new(),
         refusals,
     };
-    let xml = replace_elements(xml, |worksheet| {
-        let content = replace_elements(worksheet.content, |element| match element.name() {
-            // It is optional, and new cells can be outside it.
-            "dimension" => Ok(Some(String::new())),
-            "cols" => {
-                sheet.column_styles = column_styles(element)?;
-                Ok(None)
-            }
-            "sheetData" => {
-                sheet.prefix = element.prefix().to_string();
-                let rows = values.take().map(|values| sheet.rows(element, values));
-                rows.transpose()
-            }
-            _ => Ok(None),
-        })?;
-        Ok(Some(worksheet.with_content(&content)))
+    let xml = replace_children(xml, |element| match element.name() {
+        // It is optional, and new cells can be outside it.
+        "dimension" => Ok(Some(String::new())),
+        "cols" => {
+            sheet.column_styles = column_styles(element)?;
+            Ok(None)
+        }
+        "sheetData" => Ok(Some(sheet.rows(element, take(&mut values))?)),
+        _ => Ok(None),
     })?;
-    match values {
-        Some(_) => Err("it has no place for cells".into()),
-        None => Ok(xml),
+    match values.is_empty() {
+        true => Ok(xml),
+        false => Err("it has no place for cells".into()),
     }
 }
 
@@ -144,89 +136,82 @@ fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
 }
 
 struct Sheet<'a> {
-    prefix: String,
     column_styles: ColumnStyles,
     refusals: &'a Refusals,
 }
 
 impl Sheet<'_> {
     fn rows(&self, sheet_data: &Element, values: Values) -> Result<String> {
-        let write = |row: Option<&Element>, number, values| self.row(row, number, values);
+        let p = sheet_data.prefix();
+        let new_row = |number| Element::new(format!(r#"{p}row r="{number}""#));
+        let write = |row: Option<&Element>, number: i32, values| match row {
+            Some(row) => self.row(row, number, values),
+            None => self.row(&new_row(number), number, values),
+        };
         let rows = write_into(sheet_data, "row", values, row_number, write)?;
         Ok(sheet_data.with_content(&rows))
     }
 
-    fn row(&self, row: Option<&Element>, number: i32, values: RowValues) -> Result<String> {
-        let p = &self.prefix;
-        let Some(row) = row else {
-            let cells = values.into_iter();
-            let cells = cells.map(|(column, value)| self.new_cell((number, column), value, None));
-            let cells: String = cells.collect::<Result<_>>()?;
-            return Ok(format!(r#"<{p}row r="{number}">{cells}</{p}row>"#));
-        };
-        // The style of a row only applies with `customFormat`.
-        let style = row.is_true("customFormat").then(|| row.attribute("s"));
-        let style = style.map(|style| style.unwrap_or("0".to_string()));
+    fn row(&self, row: &Element, number: i32, values: RowValues) -> Result<String> {
         let column = |cell: &Element, before| column_number(cell, number, before);
-        let write = |cell: Option<&Element>, column, value: &Value| match cell {
-            Some(cell) => self.changed_cell(cell, (number, column), value),
-            None => self.new_cell((number, column), value, style.as_ref()),
+        let write = |cell: Option<&Element>, column, value: &Value| {
+            let at = (number, column);
+            match cell {
+                Some(cell) => self.fill_in_cell(cell, at, value),
+                None => self.fill_in_cell(&self.new_cell(row, at), at, value),
+            }
         };
         let cells = write_into(row, "c", values, column, write)?;
         // `spans` is optional too, and new cells can be outside it.
-        Ok(format!("<{}>{cells}</{p}row>", row.without(&["spans"])))
+        let tag = row.without(&["spans"]);
+        Ok(format!("<{tag}>{cells}</{}row>", row.prefix()))
     }
 
-    fn new_cell(&self, at: Position, value: &Value, row_style: Option<&String>) -> Result<String> {
+    fn new_cell(&self, row: &Element, at: Position) -> Element<'static> {
+        // The style of a row only applies with `customFormat`.
+        let row_style = row.is_true("customFormat").then(|| row.attribute("s"));
+        let row_style = row_style.map(|style| style.unwrap_or("0".to_string()));
         let mut columns = self.column_styles.iter();
         let column_style = columns.find(|(columns, _)| columns.contains(&at.1));
-        let style = row_style.or(column_style.map(|(_, style)| style));
-        self.check(at, None, style, value)?;
-        let style = style.map_or(String::new(), |s| format!(r#" s="{s}""#));
-        let tag = format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(at));
-        Ok(self.cell(&tag, value))
+        let style = row_style.or(column_style.map(|(_, style)| style.clone()));
+        let style = style.map_or(String::new(), |style| format!(r#" s="{style}""#));
+        Element::new(format!(r#"{}c r="{}"{style}"#, row.prefix(), cell_name(at)))
     }
 
-    fn changed_cell(&self, cell: &Element, at: Position, value: &Value) -> Result<String> {
-        self.check(at, Some(cell), cell.attribute("s").as_ref(), value)?;
-        // `t` and `vm` are the type and the metadata of the old value.
-        Ok(self.cell(&cell.without(&["t", "vm"]), value))
-    }
-
-    fn check(
-        &self,
-        at: Position,
-        cell: Option<&Element>,
-        style: Option<&String>,
-        value: &Value,
-    ) -> Result<()> {
-        let style = style.map(String::as_str);
-        match self.refusals.problem(at, cell, style, value)? {
+    fn fill_in_cell(&self, cell: &Element, at: Position, value: &Value) -> Result<String> {
+        let style = cell.attribute("s");
+        match self
+            .refusals
+            .problem(at, Some(cell), style.as_deref(), value)?
+        {
             Some(problem) => Err(format!("{} {problem}", cell_name(at)).into()),
-            None => Ok(()),
+            None => Ok(with_value(cell, value)),
         }
     }
+}
 
-    fn cell(&self, tag: &str, value: &Value) -> String {
-        let p = &self.prefix;
-        let plain = |value: &str| format!("<{p}v>{value}</{p}v>");
-        let (kind, content) = match value {
-            Value::Blank => return format!("<{tag}/>"),
-            Value::Bool(value) => (r#" t="b""#, plain(if *value { "1" } else { "0" })),
-            // `{value}` would write all the zeros of 1e300.
-            Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
-            // The engine doesn't decode text of the type `inlineStr`.
-            Value::Text(text) if encode(text) != *text => {
-                (r#" t="str""#, plain(&partial_escape(encode(text))))
-            }
-            Value::Text(text) => {
-                let text = partial_escape(text);
-                let text = format!(r#"<{p}t xml:space="preserve">{text}</{p}t>"#);
-                (r#" t="inlineStr""#, format!("<{p}is>{text}</{p}is>"))
-            }
-        };
-        format!("<{tag}{kind}>{content}</{p}c>")
-    }
+/// The XML of a cell with this value in it.
+fn with_value(cell: &Element, value: &Value) -> String {
+    let p = cell.prefix();
+    // `t` and `vm` are the type and the metadata of the old value.
+    let tag = cell.without(&["t", "vm"]);
+    let plain = |value: &str| format!("<{p}v>{value}</{p}v>");
+    let (kind, content) = match value {
+        Value::Blank => return format!("<{tag}/>"),
+        Value::Bool(value) => (r#" t="b""#, plain(if *value { "1" } else { "0" })),
+        // `{value}` would write all the zeros of 1e300.
+        Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
+        // The engine doesn't decode text of the type `inlineStr`.
+        Value::Text(text) if encode(text) != *text => {
+            (r#" t="str""#, plain(&partial_escape(encode(text))))
+        }
+        Value::Text(text) => {
+            let text = partial_escape(text);
+            let text = format!(r#"<{p}t xml:space="preserve">{text}</{p}t>"#);
+            (r#" t="inlineStr""#, format!("<{p}is>{text}</{p}is>"))
+        }
+    };
+    format!("<{tag}{kind}>{content}</{p}c>")
 }
 
 /// Writes characters that XML can't hold the way Excel does: a bell becomes
