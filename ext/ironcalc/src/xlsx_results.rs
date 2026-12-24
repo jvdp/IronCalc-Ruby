@@ -34,15 +34,9 @@ fn rows(sheet_data: &str) -> Result<String> {
             let content = elements(cell.content)?;
             let formula = content.iter().find(|element| element.name() == "f");
             arrays.extend(formula.and_then(array_area));
-            let is_value = |element: &Element| element.name() == "v" || element.name() == "is";
             match new_value(formula, is_filled) {
                 Some(value) if content.iter().any(is_value) => {
-                    let content = replace_elements(cell.content, |element| {
-                        Ok(is_value(element).then(|| value.clone()))
-                    })?;
-                    // With `t="str"`, Euro-Office and ONLYOFFICE keep an empty text.
-                    let tag = cell.without(&["t", "vm"]);
-                    Ok(Some(format!("<{tag}>{content}</{}c>", cell.prefix())))
+                    with_new_value(cell, &value).map(Some)
                 }
                 _ => Ok(None),
             }
@@ -54,6 +48,19 @@ fn rows(sheet_data: &str) -> Result<String> {
 fn array_area(formula: &Element) -> Option<Area> {
     let is_array = formula.attribute("t").as_deref() == Some("array");
     Area::parse(&formula.attribute("ref")?).filter(|_| is_array)
+}
+
+fn is_value(element: &Element) -> bool {
+    element.name() == "v" || element.name() == "is"
+}
+
+fn with_new_value(cell: &Element, value: &str) -> Result<String> {
+    let content = replace_elements(cell.content, |element| {
+        Ok(is_value(element).then(|| value.to_string()))
+    })?;
+    // With `t="str"`, Euro-Office and ONLYOFFICE keep an empty text.
+    let tag = cell.without(&["t", "vm"]);
+    Ok(format!("<{tag}>{content}</{}c>", cell.prefix()))
 }
 
 /// What the value of a cell becomes, unless it isn't a result. `is_filled` is
