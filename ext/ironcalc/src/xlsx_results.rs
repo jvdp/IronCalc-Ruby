@@ -1,87 +1,75 @@
-use std::ops::Range;
-
-use crate::xlsx_sheet::{area, cell_position, row_number, Area, Result};
-use crate::xml::{Edit, Tag, Tags};
+use crate::xlsx_refusals::Area;
+use crate::xlsx_sheet::{column_number, row_number};
+use crate::xml::{elements, replace_elements, Element, Result};
 
 /// The XML of a sheet without the stored results of its formulas, so that a
 /// program calculates them when it opens the file. Those of a data table stay,
 /// as few programs can calculate one.
 pub(crate) fn without_results(xml: &str) -> Result<String> {
-    let mut edit = Edit::new(xml);
+    replace_elements(xml, |worksheet| {
+        let content = replace_elements(worksheet.content, |element| match element.name() {
+            "sheetData" if !element.content.is_empty() => {
+                Ok(Some(element.with_content(&rows(element.content)?)))
+            }
+            _ => Ok(None),
+        })?;
+        Ok(Some(worksheet.with_content(&content)))
+    })
+}
+
+fn rows(sheet_data: &str) -> Result<String> {
     let mut arrays: Vec<Area> = Vec::new();
-    let mut at = (0, 0);
-    let mut cell = Cell::default();
-    for tag in Tags::new(xml) {
-        let tag = tag?;
-        match (tag.name(), tag.is_end) {
-            ("row", false) => {
-                at = (row_number(&tag, at.0)?, 0);
-                // Comparing every cell with thousands of them takes long.
-                arrays.retain(|area| *area.rows.end() >= at.0);
+    let mut number = 0;
+    replace_elements(sheet_data, |row| {
+        if row.name() != "row" || row.content.is_empty() {
+            return Ok(None);
+        }
+        number = row_number(row, number)?;
+        // Comparing every cell with thousands of them takes long.
+        arrays.retain(|area| area.last_row() >= number);
+        let mut column = 0;
+        let cells = replace_elements(row.content, |cell| {
+            if cell.name() != "c" {
+                return Ok(None);
             }
-            ("c", false) => {
-                at = cell_position(&tag, at)?;
-                cell = Cell {
-                    start: Some(tag),
-                    is_filled: arrays.iter().any(|area| area.contains(at)),
-                    ..Default::default()
+            column = column_number(cell, number, column)?;
+            let is_filled = arrays.iter().any(|area| area.contains((number, column)));
+            let content = elements(cell.content)?;
+            let formula = content.iter().find(|element| element.name() == "f");
+            arrays.extend(formula.and_then(array_area));
+            let is_value = |element: &Element| element.name() == "v" || element.name() == "is";
+            match new_value(formula, is_filled) {
+                Some(value) if content.iter().any(is_value) => {
+                    let content = replace_elements(cell.content, |element| {
+                        Ok(is_value(element).then(|| value.clone()))
+                    })?;
+                    // With `t="str"`, Euro-Office and ONLYOFFICE keep an empty text.
+                    let tag = cell.without(&["t", "vm"]);
+                    Ok(Some(format!("<{tag}>{content}</{}c>", cell.prefix())))
                 }
+                _ => Ok(None),
             }
-            ("f", false) => {
-                if is_kind(&tag, "array") {
-                    arrays.extend(area(&tag));
-                }
-                cell.formula = Some(tag);
-            }
-            ("f", true) if cell.has_empty_formula(tag.range.start) => cell.formula = None,
-            ("v" | "is", false) => cell.value = tag.range,
-            ("v" | "is", true) => cell.value.end = tag.range.end,
-            ("c", true) if !cell.value.is_empty() => cell.leave_out_result(&mut edit),
-            _ => {}
-        }
-    }
-    Ok(edit.finish()?)
+        })?;
+        Ok(Some(row.with_content(&cells)))
+    })
 }
 
-fn is_kind(formula: &Tag, kind: &str) -> bool {
-    formula.attribute("t").as_deref() == Some(kind)
+fn array_area(formula: &Element) -> Option<Area> {
+    let is_array = formula.attribute("t").as_deref() == Some("array");
+    Area::parse(&formula.attribute("ref")?).filter(|_| is_array)
 }
 
-#[derive(Default)]
-struct Cell<'a> {
-    start: Option<Tag<'a>>,
-    /// Whether the array formula of another cell fills it.
-    is_filled: bool,
-    formula: Option<Tag<'a>>,
-    /// Where its `<v>` or `<is>` is.
-    value: Range<usize>,
-}
-
-impl Cell<'_> {
-    /// Whether its `<f>` says nothing. A shared formula can leave out its text,
-    /// and so can a cell that an array formula fills.
-    fn has_empty_formula(&self, end: usize) -> bool {
-        let formula = self.formula.as_ref();
-        !self.is_filled && formula.is_some_and(|f| end <= f.range.end && f.attribute("t").is_none())
-    }
-
-    fn leave_out_result(&self, edit: &mut Edit) {
-        if let (Some(start), Some(new_value)) = (&self.start, self.new_value()) {
-            // With `t="str"`, Euro-Office and ONLYOFFICE keep an empty text.
-            edit.replace(&start.range, &format!("<{}>", start.without(&["t", "vm"])));
-            edit.replace(&self.value, &new_value);
-        }
-    }
-
-    /// What its value becomes, unless that stays as it is.
-    fn new_value(&self) -> Option<String> {
-        match &self.formula {
-            Some(formula) if is_kind(formula, "dataTable") => None,
-            // The engine prints a message for each formula without a `<v>`.
-            Some(formula) => Some(format!("<{0}v></{0}v>", formula.prefix)),
-            // Excel may not accept an empty `<v>` in a cell without a formula.
-            None if self.is_filled => Some(String::new()),
-            None => None,
-        }
+/// What the value of a cell becomes, unless it isn't a result. `is_filled` is
+/// whether the array formula of another cell fills it.
+fn new_value(formula: Option<&Element>, is_filled: bool) -> Option<String> {
+    let kind = formula.and_then(|formula| formula.attribute("t"));
+    match formula {
+        Some(_) if kind.as_deref() == Some("dataTable") => None,
+        // A shared formula can leave out its text, and so can a filled cell.
+        Some(formula) if formula.content.is_empty() && kind.is_none() && !is_filled => None,
+        // The engine prints a message for each formula without a `<v>`.
+        Some(formula) => Some(format!("<{0}v></{0}v>", formula.prefix())),
+        // Excel may not accept an empty `<v>` in a cell without a formula.
+        None => is_filled.then(String::new),
     }
 }

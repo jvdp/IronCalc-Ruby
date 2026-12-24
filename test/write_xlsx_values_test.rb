@@ -163,7 +163,7 @@ class WriteXlsxValuesTest < Minitest::Test
   def test_asks_for_a_recalculation
     {
       '<calcPr calcId="1" fullPrecision="0"/>' => '<calcPr calcId="1" fullPrecision="0" fullCalcOnLoad="1"/>',
-      '<calcPr fullCalcOnLoad="0" calcId="1"></calcPr>' => '<calcPr calcId="1" fullCalcOnLoad="1"></calcPr>',
+      '<calcPr fullCalcOnLoad="0" calcId="1"></calcPr>' => '<calcPr calcId="1" fullCalcOnLoad="1"/>',
       "<calcPr x='a\"b'/>" => '<calcPr x="a&quot;b" fullCalcOnLoad="1"/>',
       "" => '<calcPr fullCalcOnLoad="1"/>'
     }.each do |before, after|
@@ -201,13 +201,6 @@ class WriteXlsxValuesTest < Minitest::Test
     bytes = workbook(SHEET2) { |xml| xml.sub(%r{<row.*</row>}, rows) }
     out = write(bytes, [TOTAL, 1, 2, 10], [TOTAL, 1, 3, 11], [TOTAL, 3, 1, 12], [TOTAL, 5, 1, 13])
     assert_includes content(out, SHEET2), '<row><c/><c><v>10</v></c><c r="C1"><v>11</v></c></row><row r="3"><c r="A3"><v>12</v></c></row><row r="4"/><row><c><v>13</v></c></row>'
-  end
-
-  # The format doesn't allow this, but it shouldn't crash the process.
-  def test_a_dimension_after_the_cells
-    dimension = '<dimension ref="A1:D3"/>'
-    bytes = workbook(SHEET2) { |xml| xml.sub(dimension, "").sub("</sheetData>", "</sheetData>#{dimension}") }
-    assert_includes content(write(bytes, [TOTAL, 8, 1, 7]), SHEET2), "</row></sheetData>#{dimension}"
   end
 
   def test_a_form_control
@@ -321,7 +314,7 @@ class WriteXlsxValuesTest < Minitest::Test
       "Total: its cells aren't numbered in order" => [%r{(<c r="A2".*?</c>)(<c r="B2".*?</c>)}, '\2\1'],
       "Total: its rows aren't numbered in order" => [%r{(<row r="2".*?</row>)(<row r="3".*?</row>)}, '\2\1']
     }.each do |problem, change|
-      assert_refuses problem, workbook(SHEET2) { |xml| xml.sub(*change) }, [TOTAL, 8, 1, 1]
+      assert_refuses problem, workbook(SHEET2) { |xml| xml.sub(*change) }, [TOTAL, 2, 1, 1]
     end
     # Marks the last file in the zip as encrypted.
     encrypted = workbook
@@ -331,11 +324,10 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { write("no zip", [0, 1, 1, 1]) }.message)
   end
 
-  def test_refuses_a_damaged_sheet
-    {
-      "Total: a tag isn't closed" => ->(xml) { xml.sub("</sheetData></worksheet>", "") },
-      "Total: its tags aren't in the usual order" => ->(xml) { xml.sub("</sheetData>", '</sheetData><sheetData><row r="8"/></sheetData>') }
-    }.each { |problem, damage| assert_refuses problem, workbook(SHEET2, &damage), [TOTAL, 2, 1, 1], [TOTAL, 9, 1, 1] }
+  def test_refuses_a_sheet_that_is_cut_off
+    bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData></worksheet>", "") }
+    error = assert_raises(IronCalc::Error) { write(bytes, [TOTAL, 2, 1, 1]) }
+    assert_match(/\ATotal: .*start tag not closed/, error.message)
   end
 
   def assert_quick

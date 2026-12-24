@@ -6,10 +6,10 @@ use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, Sheet, WORKBOOK};
-use crate::xlsx_refusals;
+use crate::xlsx_refusals::Refusals;
 use crate::xlsx_results::without_results;
-use crate::xlsx_sheet::{read_sheet, write_values, Result, Value, Values};
-use crate::xml::{Edit, Tags};
+use crate::xlsx_sheet::{write_values, Value, Values};
+use crate::xml::{elements, replace_elements, Element, Result};
 
 #[derive(Deserialize)]
 pub(crate) struct Cell {
@@ -60,7 +60,7 @@ fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
     }
     if !changes.files.is_empty() {
         let xml = read(&mut archive, WORKBOOK)?;
-        if !is_iterative(&xml) {
+        if !is_iterative(&xml)? {
             leave_out_results(&mut archive, &inspection.sheets, &mut changes.files)?;
         }
         let xml = recalculate_on_load(&xml)?;
@@ -87,15 +87,16 @@ fn fill_in(
     xml: &str,
     values: Values,
 ) -> Result<(String, Vec<String>)> {
-    let sheet = read_sheet(xml, &values)?;
-    let problems = xlsx_refusals::problems(archive, file, &sheet, &values)?;
-    Ok((write_values(&sheet, values)?, problems))
+    let refusals = Refusals::new(archive, file, xml)?;
+    write_values(xml, values, refusals)
 }
 
 /// Whether formulas can use their own previous result, which then is data.
-fn is_iterative(workbook: &str) -> bool {
-    let mut tags = Tags::new(workbook).flatten();
-    tags.any(|tag| tag.name() == "calcPr" && tag.is_true("iterate"))
+fn is_iterative(xml: &str) -> Result<bool> {
+    let is_iterative = |element: &Element| element.name() == "calcPr" && element.is_true("iterate");
+    let workbook = elements(xml)?;
+    let content = elements(workbook.first().map_or("", |workbook| workbook.content))?;
+    Ok(content.iter().any(is_iterative))
 }
 
 /// Changes every sheet, not only those that get values.
@@ -164,18 +165,21 @@ const BEFORE_CALC_PR: [&str; 4] = [
 
 /// The XML of the workbook with the setting that makes Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
-    let mut edit = Edit::new(xml);
-    // `inspect` has read the whole workbook, so its tags have no errors.
-    let tags = || Tags::new(xml).flatten();
-    if let Some(tag) = tags().find(|tag| tag.name() == "calcPr") {
-        let new = tag.without(&["fullCalcOnLoad"]);
-        let end = if tag.is_empty { "/>" } else { ">" };
-        edit.replace(&tag.range, &format!(r#"<{new} fullCalcOnLoad="1"{end}"#));
-        return Ok(edit.finish()?);
-    }
-    let before = tags().filter(|tag| tag.is_end && BEFORE_CALC_PR.contains(&tag.name()));
-    let before = before.last().ok_or("the workbook has no sheets")?;
-    let new = format!(r#"<{}calcPr fullCalcOnLoad="1"/>"#, before.prefix);
-    edit.insert(before.range.end, &new);
-    Ok(edit.finish()?)
+    replace_elements(xml, |workbook| {
+        let content = elements(workbook.content)?;
+        let calc_pr = content.iter().find(|element| element.name() == "calcPr");
+        let tag = match calc_pr {
+            Some(calc_pr) => calc_pr.without(&["fullCalcOnLoad"]),
+            None => format!("{}calcPr", workbook.prefix()),
+        };
+        let calc_pr = format!(r#"<{tag} fullCalcOnLoad="1"/>"#);
+        let names = content.iter().map(|element| element.name());
+        let before = names.filter(|name| BEFORE_CALC_PR.contains(name)).last();
+        let content = replace_elements(workbook.content, |element| match element.name() {
+            "calcPr" => Ok(Some(String::new())),
+            name if Some(name) == before => Ok(Some(format!("{}{calc_pr}", element.xml))),
+            _ => Ok(None),
+        })?;
+        Ok(Some(workbook.with_content(&content)))
+    })
 }

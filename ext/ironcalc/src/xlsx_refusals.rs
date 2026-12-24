@@ -1,37 +1,79 @@
-use serde::Deserialize;
+use std::ops::RangeInclusive;
 
-use crate::xlsx_package::{read, read_tags, related_files, Archive};
-use crate::xlsx_sheet::{cell_name, parse_area, Area, Position, Result, Sheet, Value, Values};
+use serde::Deserialize;
+use xlsx::base::expressions::utils::parse_reference_a1;
+
+use crate::xlsx_package::{find_tags, read, read_tags, related_files, Archive};
+use crate::xlsx_sheet::{Position, Value};
+use crate::xml::{elements, Element, Result};
 
 /// The most text a cell can hold, in UTF-16 code units.
 const MAX_TEXT: usize = 32_767;
 
-/// The cells whose value would get lost, would damage the file, or isn't meant
-/// to be filled in, each with the reason.
-pub(crate) fn problems(
-    archive: &mut Archive,
-    file: &str,
-    sheet: &Sheet,
-    values: &Values,
-) -> Result<Vec<String>> {
-    let headers = table_headers(archive, file)?;
-    let pivots = pivot_tables(archive, file)?;
-    let locked = match sheet.is_protected {
-        true => locked_styles(archive)?,
-        false => Vec::new(),
-    };
-    let mut problems = Vec::new();
-    for (row, values) in values {
-        for (column, value) in values {
-            let cell = (*row, *column);
-            let problem = value_problem(value)
-                .or_else(|| cell_problem(cell, sheet, &headers, &pivots, &locked));
-            if let Some(problem) = problem {
-                problems.push(format!("{} {problem}", cell_name(cell)));
+/// Where values in a sheet would get lost, would damage the file, or aren't
+/// meant to be filled in.
+#[derive(Default)]
+pub(crate) struct Refusals {
+    merged: Vec<Area>,
+    arrays: Vec<Area>,
+    headers: Vec<Area>,
+    pivots: Vec<Area>,
+    /// Whether each style locks its cells, if the sheet is protected.
+    locked: Option<Vec<bool>>,
+}
+
+impl Refusals {
+    pub(crate) fn new(archive: &mut Archive, file: &str, xml: &str) -> Result<Refusals> {
+        let mut refusals = Refusals {
+            headers: table_headers(archive, file)?,
+            pivots: pivot_tables(archive, file)?,
+            ..Default::default()
+        };
+        for worksheet in elements(xml)? {
+            for element in elements(worksheet.content)? {
+                match element.name() {
+                    "sheetData" => refusals.arrays = arrays(element.content)?,
+                    "mergeCells" => refusals.merged = merged(element.content)?,
+                    "sheetProtection" if element.is_true("sheet") => {
+                        refusals.locked = Some(locked_styles(archive)?);
+                    }
+                    _ => {}
+                }
             }
         }
+        Ok(refusals)
     }
-    Ok(problems)
+
+    /// Why this value can't go into a cell, which is `None` if it is new.
+    pub(crate) fn problem(
+        &self,
+        at: Position,
+        cell: Option<&Element>,
+        style: Option<&str>,
+        value: &Value,
+    ) -> Result<Option<String>> {
+        let content = elements(cell.map_or("", |cell| cell.content))?;
+        let has_formula = content.iter().any(|element| element.name() == "f");
+        let covers = |areas: &[Area]| areas.iter().any(|area| area.covers(at));
+        let contains = |areas: &[Area]| areas.iter().any(|area| area.contains(at));
+        let problems = [
+            (has_formula, "holds a formula"),
+            (covers(&self.merged), "is inside a merged range"),
+            (covers(&self.arrays), "is inside an array formula's range"),
+            (contains(&self.headers), "is a table's column header"),
+            (contains(&self.pivots), "is inside a pivot table"),
+            (self.is_locked(style), "is locked on a protected sheet"),
+        ];
+        let first = problems.iter().find(|(applies, _)| *applies);
+        let first = first.map(|(_, problem)| problem.to_string());
+        Ok(value_problem(value).or(first))
+    }
+
+    fn is_locked(&self, style: Option<&str>) -> bool {
+        let style = style.and_then(|style| style.parse().ok()).unwrap_or(0);
+        let locked = self.locked.as_ref();
+        locked.is_some_and(|locked| locked.get(style).copied().unwrap_or(true))
+    }
 }
 
 fn value_problem(value: &Value) -> Option<String> {
@@ -44,28 +86,62 @@ fn value_problem(value: &Value) -> Option<String> {
     }
 }
 
-fn cell_problem(
-    cell: Position,
-    sheet: &Sheet,
-    headers: &[Area],
-    pivots: &[Area],
-    locked: &[bool],
-) -> Option<String> {
-    let in_merged = sheet.merged.iter().any(|area| area.covers(cell));
-    let in_array = sheet.arrays.iter().any(|area| area.covers(cell));
-    let in_header = headers.iter().any(|area| area.contains(cell));
-    let in_pivot = pivots.iter().any(|area| area.contains(cell));
-    let is_locked = sheet.is_protected && locked.get(sheet.style(cell)).copied().unwrap_or(true);
-    let problems = [
-        (sheet.holds_formula(cell), "holds a formula"),
-        (in_merged, "is inside a merged range"),
-        (in_array, "is inside an array formula's range"),
-        (in_header, "is a table's column header"),
-        (in_pivot, "is inside a pivot table"),
-        (is_locked, "is locked on a protected sheet"),
-    ];
-    let first = problems.iter().find(|(applies, _)| *applies);
-    first.map(|(_, problem)| problem.to_string())
+pub(crate) struct Area {
+    rows: RangeInclusive<i32>,
+    columns: RangeInclusive<i32>,
+}
+
+impl Area {
+    pub(crate) fn parse(range: &str) -> Option<Area> {
+        let (first, last) = range.split_once(':').unwrap_or((range, range));
+        let (first, last) = (parse_reference_a1(first)?, parse_reference_a1(last)?);
+        Some(Area {
+            rows: first.row..=last.row,
+            columns: first.column..=last.column,
+        })
+    }
+
+    pub(crate) fn contains(&self, (row, column): Position) -> bool {
+        self.rows.contains(&row) && self.columns.contains(&column)
+    }
+
+    /// Whether it contains the cell, but doesn't start with it.
+    fn covers(&self, cell: Position) -> bool {
+        self.contains(cell) && cell != (*self.rows.start(), *self.columns.start())
+    }
+
+    pub(crate) fn last_row(&self) -> i32 {
+        *self.rows.end()
+    }
+
+    fn is_one_cell(&self) -> bool {
+        self.rows.start() == self.rows.end() && self.columns.start() == self.columns.end()
+    }
+}
+
+fn merged(merge_cells: &str) -> Result<Vec<Area>> {
+    let merged = elements(merge_cells)?;
+    let ranges = merged.iter().filter_map(|merged| merged.attribute("ref"));
+    Ok(ranges.filter_map(|range| Area::parse(&range)).collect())
+}
+
+#[derive(Deserialize)]
+struct Formula {
+    #[serde(rename = "t", default)]
+    kind: String,
+    #[serde(rename = "ref", default)]
+    range: String,
+}
+
+/// What array formulas and data tables fill. Those of a single cell are left
+/// out, as there can be many and they don't fill others.
+fn arrays(sheet_data: &str) -> Result<Vec<Area>> {
+    let formulas: Vec<Formula> = find_tags(sheet_data, "f")?;
+    let arrays = formulas
+        .iter()
+        .filter(|f| f.kind == "array" || f.kind == "dataTable");
+    let areas = arrays.filter_map(|array| Area::parse(&array.range));
+    Ok(areas.filter(|area| !area.is_one_cell()).collect())
 }
 
 #[derive(Deserialize)]
@@ -90,7 +166,7 @@ fn table_headers(archive: &mut Archive, sheet_file: &str) -> Result<Vec<Area>> {
 }
 
 fn header(range: &str, rows: Option<i32>) -> Result<Area> {
-    let mut area = parse_area(range).ok_or("it has a table without a range")?;
+    let mut area = Area::parse(range).ok_or("it has a table without a range")?;
     let first = *area.rows.start();
     area.rows = first..=first.saturating_add(rows.unwrap_or(1)) - 1;
     Ok(area)
@@ -107,7 +183,8 @@ fn pivot_tables(archive: &mut Archive, sheet_file: &str) -> Result<Vec<Area>> {
     let mut pivots = Vec::new();
     for file in related_files(archive, sheet_file, "/pivotTable")? {
         for location in read_tags::<Location>(archive, &file, "location")? {
-            let area = parse_area(&location.range).ok_or("it has a pivot table without a range")?;
+            let area =
+                Area::parse(&location.range).ok_or("it has a pivot table without a range")?;
             pivots.push(area);
         }
     }

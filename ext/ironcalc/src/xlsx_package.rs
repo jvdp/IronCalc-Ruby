@@ -108,7 +108,7 @@ pub(crate) fn read_tags<T: DeserializeOwned>(
 }
 
 /// The tags with this name at any depth, as the engine finds them.
-fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
+pub(crate) fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
     let mut found = Vec::new();
     for tag in Tags::new(xml) {
         let tag = tag?;
