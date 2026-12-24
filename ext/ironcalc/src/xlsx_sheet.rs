@@ -114,7 +114,7 @@ fn write_into<T>(
 
 /// As `replace_elements`, for the rows of a sheet or the cells of a row, with
 /// the number of each. `number` gives it from the one before.
-pub(crate) fn replace_numbered(
+fn replace_numbered(
     xml: &str,
     name: &str,
     number: impl Fn(&Element, i32) -> Result<i32>,
@@ -130,8 +130,31 @@ pub(crate) fn replace_numbered(
     })
 }
 
+/// As `replace_elements`, for the cells of a sheet, with the place of each.
+pub(crate) fn replace_cells(
+    xml: &str,
+    mut change: impl FnMut(&Element, Position) -> Result<Option<String>>,
+) -> Result<String> {
+    replace_children(xml, |element| match element.name() {
+        "sheetData" if !element.content.is_empty() => {
+            let rows = replace_numbered(element.content, "row", row_number, |row, number| {
+                if row.content.is_empty() {
+                    return Ok(None);
+                }
+                let column = |cell: &Element, before| column_number(cell, number, before);
+                let cells = replace_numbered(row.content, "c", column, |cell, column| {
+                    change(cell, (number, column))
+                })?;
+                Ok(Some(row.with_content(&cells)))
+            })?;
+            Ok(Some(element.with_content(&rows)))
+        }
+        _ => Ok(None),
+    })
+}
+
 /// A row without a number comes right after the one before it.
-pub(crate) fn row_number(row: &Element, before: i32) -> Result<i32> {
+fn row_number(row: &Element, before: i32) -> Result<i32> {
     let number = match row.attribute("r") {
         Some(number) => number.parse()?,
         None => before + 1,
@@ -143,7 +166,7 @@ pub(crate) fn row_number(row: &Element, before: i32) -> Result<i32> {
 }
 
 /// A cell without a name comes right after the one before it.
-pub(crate) fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
+fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
     let (cell_row, column) = match cell.attribute("r") {
         Some(name) => parse_reference_a1(&name).map_or((0, 0), |r| (r.row, r.column)),
         None => (row, before + 1),
