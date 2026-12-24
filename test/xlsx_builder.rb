@@ -154,9 +154,9 @@ module XlsxBuilder
       chunk.call("IDAT", Zlib::Deflate.deflate("\x00\xff\x00\x00".b)) + chunk.call("IEND", "")
   end
 
-  # A zip of `parts`: images stored, the rest deflated; with `descriptors`,
-  # every entry is written the way a streaming writer does, its CRC and sizes
-  # in a data descriptor after the data.
+  # A zip of `parts`: images stored, the rest deflated. With `descriptors`, the
+  # checksum and sizes of a file come after its data, as in a zip that is written
+  # while it is being compressed.
   def zip(parts, descriptors: false, comment: "")
     out = +"".b
     central = +"".b
