@@ -210,7 +210,8 @@ module IronCalc
   #     File.binwrite("out.xlsx", xlsx_bytes)
   #
   #   A cell keeps its style; a new one takes that of its row or column. A pivot
-  #   table keeps its old numbers until it's refreshed.
+  #   table keeps its old numbers until it's refreshed, and a data table until a
+  #   program calculates it.
   #
   #   The file no longer has the results of its formulas, as they can be wrong
   #   now. Spreadsheet programs calculate them when they open it, but a preview
