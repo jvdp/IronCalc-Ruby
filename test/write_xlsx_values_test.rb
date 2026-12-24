@@ -156,6 +156,12 @@ class WriteXlsxValuesTest < Minitest::Test
     end
   end
 
+  def test_the_results_in_a_row_without_a_number_after_an_empty_row
+    rows = '<row r="4"/><row><c r="A5"><f>1</f><v>1</v></c></row>'
+    bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData>", "#{rows}</sheetData>") }
+    assert_includes content(write(bytes, [INPUT, 3, 2, 1]), SHEET2), '<row r="4"/><row><c r="A5"><f>1</f><v></v></c></row>'
+  end
+
   def test_keeps_the_results_when_nothing_changes
     assert_equal content(workbook, SHEET2), content(write(workbook), SHEET2)
   end

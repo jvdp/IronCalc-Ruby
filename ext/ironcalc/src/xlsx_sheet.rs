@@ -95,12 +95,7 @@ fn write_into<T>(
     mut write: impl FnMut(Option<&Element>, i32, T) -> Result<String>,
 ) -> Result<String> {
     let mut values = values.into_iter().peekable();
-    let mut at = 0;
-    let mut xml = replace_elements(parent.content, |element| {
-        if element.name() != name {
-            return Ok(None);
-        }
-        at = number(element, at)?;
+    let mut xml = replace_numbered(parent.content, name, number, |element, at| {
         let mut xml = String::new();
         while let Some((number, value)) = values.next_if(|(number, _)| *number < at) {
             xml += &write(None, number, value)?;
@@ -115,6 +110,24 @@ fn write_into<T>(
         xml += &write(None, number, value)?;
     }
     Ok(xml)
+}
+
+/// As `replace_elements`, for the rows of a sheet or the cells of a row, with
+/// the number of each. `number` gives it from the one before.
+pub(crate) fn replace_numbered(
+    xml: &str,
+    name: &str,
+    number: impl Fn(&Element, i32) -> Result<i32>,
+    mut change: impl FnMut(&Element, i32) -> Result<Option<String>>,
+) -> Result<String> {
+    let mut at = 0;
+    replace_elements(xml, |element| {
+        if element.name() != name {
+            return Ok(None);
+        }
+        at = number(element, at)?;
+        change(element, at)
+    })
 }
 
 /// A row without a number comes right after the one before it.

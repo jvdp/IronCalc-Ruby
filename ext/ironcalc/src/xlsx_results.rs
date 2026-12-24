@@ -1,5 +1,5 @@
 use crate::xlsx_refusals::Area;
-use crate::xlsx_sheet::{column_number, row_number};
+use crate::xlsx_sheet::{column_number, replace_numbered, row_number};
 use crate::xml::{elements, replace_children, replace_elements, Element, Result};
 
 /// The XML of a sheet without the stored results of its formulas, so that a
@@ -16,20 +16,14 @@ pub(crate) fn without_results(xml: &str) -> Result<String> {
 
 fn rows(sheet_data: &str) -> Result<String> {
     let mut arrays: Vec<Area> = Vec::new();
-    let mut number = 0;
-    replace_elements(sheet_data, |row| {
-        if row.name() != "row" || row.content.is_empty() {
+    replace_numbered(sheet_data, "row", row_number, |row, number| {
+        if row.content.is_empty() {
             return Ok(None);
         }
-        number = row_number(row, number)?;
         // Comparing every cell with thousands of them takes long.
         arrays.retain(|area| area.last_row() >= number);
-        let mut column = 0;
-        let cells = replace_elements(row.content, |cell| {
-            if cell.name() != "c" {
-                return Ok(None);
-            }
-            column = column_number(cell, number, column)?;
+        let column = |cell: &Element, before| column_number(cell, number, before);
+        let cells = replace_numbered(row.content, "c", column, |cell, column| {
             let is_filled = arrays.iter().any(|area| area.contains((number, column)));
             let content = elements(cell.content)?;
             let formula = content.iter().find(|element| element.name() == "f");
