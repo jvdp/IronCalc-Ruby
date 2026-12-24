@@ -6,16 +6,15 @@ use serde::de::DeserializeOwned;
 
 pub(crate) type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// The start and end tags in some XML, in order. `<a/>` counts as `<a></a>`.
+/// The start tags in some XML at any depth, in order.
 pub(crate) struct Tags<'a> {
     reader: Reader<&'a [u8]>,
     open_tags: usize,
 }
 
 pub(crate) struct Tag<'a> {
-    /// The name and the attributes. An end tag has only a name.
+    /// The name and the attributes.
     content: BytesStart<'a>,
-    pub(crate) is_end: bool,
 }
 
 impl<'a> Tags<'a> {
@@ -34,23 +33,21 @@ impl<'a> Iterator for Tags<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let (content, is_end) = match self.reader.read_event() {
+            match self.reader.read_event() {
                 Ok(Event::Eof) if self.open_tags > 0 => {
                     self.open_tags = 0;
                     let error = "a tag isn't closed".to_string();
                     return Some(Err(DeError::Custom(error)));
                 }
                 Ok(Event::Eof) => return None,
-                Ok(Event::Start(tag)) => (tag, false),
-                Ok(Event::End(tag)) => (BytesStart::new(tag.name().0.to_string()), true),
-                Ok(_) => continue,
+                Ok(Event::Start(content)) => {
+                    self.open_tags += 1;
+                    return Some(Ok(Tag { content }));
+                }
+                Ok(Event::End(_)) => self.open_tags -= 1,
+                Ok(_) => {}
                 Err(error) => return Some(Err(error.into())),
-            };
-            match is_end {
-                true => self.open_tags -= 1,
-                false => self.open_tags += 1,
             }
-            return Some(Ok(Tag { content, is_end }));
         }
     }
 }
@@ -103,6 +100,23 @@ pub(crate) fn replace_elements(
     Ok(out)
 }
 
+/// The elements directly inside the root, such as `<sheetData>` in a sheet.
+pub(crate) fn children(xml: &str) -> Result<Vec<Element<'_>>> {
+    let root = elements(xml)?;
+    elements(root.first().map_or("", |root| root.content))
+}
+
+/// As `replace_elements`, for the elements directly inside the root.
+pub(crate) fn replace_children(
+    xml: &str,
+    mut change: impl FnMut(&Element) -> Result<Option<String>>,
+) -> Result<String> {
+    replace_elements(xml, |root| {
+        let content = replace_elements(root.content, &mut change)?;
+        Ok(Some(root.with_content(&content)))
+    })
+}
+
 type Piece<'a> = (&'a str, Option<Element<'a>>);
 
 /// The next element, or what is between two, such as a line break.
@@ -128,6 +142,16 @@ fn next_piece<'a>(xml: &'a str, reader: &mut Reader<&'a [u8]>) -> Result<Option<
 }
 
 impl Element<'_> {
+    /// An empty element that isn't in the XML yet, from its name and attributes.
+    pub(crate) fn new(tag: String) -> Element<'static> {
+        let name_length = tag.find(' ').unwrap_or(tag.len());
+        Element {
+            tag: BytesStart::from_content(tag, name_length),
+            xml: "",
+            content: "",
+        }
+    }
+
     fn full_name(&self) -> &str {
         self.tag.name().0
     }
