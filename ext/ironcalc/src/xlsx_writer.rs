@@ -6,6 +6,7 @@ use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
+use crate::xlsx_refusals::Refusals;
 use crate::xlsx_sheet::{write_values, Value, Values};
 use crate::xml::{elements, replace_elements, Result};
 
@@ -31,7 +32,8 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
         let sheet = inspection.sheets.get(index);
         let sheet = sheet.ok_or_else(|| format!("there is no sheet {index}"))?;
         let xml = read(&mut archive, &sheet.file)?;
-        let xml = write_values(&xml, values).map_err(|e| format!("{}: {e}", sheet.name))?;
+        let xml = fill_in(&mut archive, &sheet.file, &xml, values);
+        let xml = xml.map_err(|e| format!("{}: {e}", sheet.name))?;
         changed.insert(sheet.file.as_str(), xml);
     }
     if !changed.is_empty() {
@@ -39,6 +41,11 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
         changed.insert(WORKBOOK, recalculate_on_load(&xml)?);
     }
     replace_files(archive, &changed)
+}
+
+fn fill_in(archive: &mut Archive, file: &str, xml: &str, values: Values) -> Result<String> {
+    let refusals = Refusals::new(archive, file, xml)?;
+    write_values(xml, values, refusals)
 }
 
 /// Of two values for the same cell, the last one counts.
@@ -55,14 +62,9 @@ fn values_by_sheet(cells: &[Cell]) -> Result<BTreeMap<usize, Values<'_>>> {
 
 fn check(cell: &Cell) -> Result<()> {
     let (row, column) = (cell.row, cell.column);
-    if !is_valid_row(row) || !is_valid_column_number(column) {
-        return Err(format!("there is no cell at row {row}, column {column}").into());
-    }
-    match cell.value {
-        Value::Number(number) if !number.is_finite() => {
-            Err(format!("a cell can't hold {number}").into())
-        }
-        _ => Ok(()),
+    match is_valid_row(row) && is_valid_column_number(column) {
+        true => Ok(()),
+        false => Err(format!("there is no cell at row {row}, column {column}").into()),
     }
 }
 

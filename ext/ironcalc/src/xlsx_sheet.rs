@@ -6,6 +6,7 @@ use quick_xml::escape::partial_escape;
 use serde::Deserialize;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
+use crate::xlsx_refusals::Refusals;
 use crate::xml::{elements, replace_children, replace_elements, Element, Result};
 
 #[derive(Deserialize)]
@@ -23,7 +24,8 @@ pub(crate) enum Value {
 /// The values by row and column.
 pub(crate) type Values<'a> = BTreeMap<i32, RowValues<'a>>;
 type RowValues<'a> = BTreeMap<i32, &'a Value>;
-type Position = (i32, i32);
+/// A row and a column.
+pub(crate) type Position = (i32, i32);
 
 /// The XML of a sheet with these values in it. A sheet looks like this:
 ///
@@ -42,8 +44,11 @@ type Position = (i32, i32);
 ///
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
-pub(crate) fn write_values(xml: &str, mut values: Values) -> Result<String> {
-    let mut sheet = Sheet::default();
+pub(crate) fn write_values(xml: &str, mut values: Values, refusals: Refusals) -> Result<String> {
+    let mut sheet = Sheet {
+        column_styles: Vec::new(),
+        refusals,
+    };
     let xml = replace_children(xml, |element| match element.name() {
         // It is optional, and new cells can be outside it.
         "dimension" => Ok(Some(String::new())),
@@ -130,9 +135,9 @@ fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
     }
 }
 
-#[derive(Default)]
 struct Sheet {
     column_styles: ColumnStyles,
+    refusals: Refusals,
 }
 
 impl Sheet {
@@ -152,8 +157,8 @@ impl Sheet {
         let write = |cell: Option<&Element>, column, value: &Value| {
             let at = (number, column);
             match cell {
-                Some(cell) => fill_in_cell(cell, at, value),
-                None => fill_in_cell(&self.new_cell(row, at), at, value),
+                Some(cell) => self.fill_in_cell(cell, at, value),
+                None => self.fill_in_cell(&self.new_cell(row, at), at, value),
             }
         };
         let cells = write_into(row, "c", values, column, write)?;
@@ -164,20 +169,20 @@ impl Sheet {
 
     fn new_cell(&self, row: &Element, at: Position) -> Element<'static> {
         // The style of a row only applies with `customFormat`.
-        let row_style = row.attribute("s").filter(|_| row.is_true("customFormat"));
+        let row_style = row.is_true("customFormat").then(|| row.attribute("s"));
+        let row_style = row_style.map(|style| style.unwrap_or("0".to_string()));
         let mut columns = self.column_styles.iter();
         let column_style = columns.find(|(columns, _)| columns.contains(&at.1));
         let style = row_style.or(column_style.map(|(_, style)| style.clone()));
         let style = style.map_or(String::new(), |style| format!(r#" s="{style}""#));
         Element::new(format!(r#"{}c r="{}"{style}"#, row.prefix(), cell_name(at)))
     }
-}
 
-fn fill_in_cell(cell: &Element, at: Position, value: &Value) -> Result<String> {
-    let content = elements(cell.content)?;
-    match content.iter().any(|element| element.name() == "f") {
-        true => Err(format!("{} holds a formula", cell_name(at)).into()),
-        false => Ok(with_value(cell, value)),
+    fn fill_in_cell(&self, cell: &Element, at: Position, value: &Value) -> Result<String> {
+        match self.refusals.problem(cell, at, value)? {
+            Some(problem) => Err(format!("{} {problem}", cell_name(at)).into()),
+            None => Ok(with_value(cell, value)),
+        }
     }
 }
 

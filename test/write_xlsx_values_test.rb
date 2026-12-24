@@ -96,7 +96,7 @@ class WriteXlsxValuesTest < Minitest::Test
 
   def test_an_empty_row_and_an_empty_sheet
     row = '<row r="6" ht="20" customHeight="1"/>'
-    bytes = workbook(SHEET2, input_rows: row) { |xml| xml.sub(%r{<sheetData>.*</sheetData>}, "<sheetData/>") }
+    bytes = workbook(SHEET2, input_rows: row, protection: "") { |xml| xml.sub(%r{<sheetData>.*</sheetData>}, "<sheetData/>") }
     out = write(bytes, [INPUT, 6, 2, 7], [TOTAL, 4, 2, 7])
     assert_includes content(out, SHEET1), '<row r="6" ht="20" customHeight="1"><c r="B6"><v>7</v></c></row>'
     assert_includes content(out, SHEET2), '<sheetData><row r="4"><c r="B4"><v>7</v></c></row></sheetData>'
@@ -176,11 +176,92 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_refuses "Total: B1 holds a formula", workbook, [TOTAL, 1, 2, nil]
   end
 
+  def test_refuses_a_covered_cell_of_a_merged_range
+    assert_refuses "Input: H1 is inside a merged range", workbook, [INPUT, 1, 8, 1]
+    assert_equal '<c r="G1" s="1"><v>6</v></c>', cell(write(workbook, [INPUT, 1, 7, 6]), SHEET1, "G1")
+  end
+
+  def test_refuses_a_cell_inside_an_array_formula
+    assert_refuses "Total: C3 is inside an array formula's range", workbook, [TOTAL, 3, 3, 1]
+    data_table = workbook(SHEET2) { |xml| xml.sub('t="array" ref="C2:C3"', 't="dataTable" ref="C2:D3" r1="A1"') }
+    assert_refuses "Total: D3 is inside an array formula's range", data_table, [TOTAL, 3, 4, 1]
+  end
+
+  # New cells take the style of their column, and that of F isn't locked.
+  def test_refuses_locked_cells_on_a_protected_sheet
+    assert_refuses "Input: A1 is locked on a protected sheet", workbook, [INPUT, 1, 1, "x"]
+    assert_refuses "Input: E2 is locked on a protected sheet", workbook, [INPUT, 2, 5, 1]
+    write(workbook, [INPUT, 2, 6, 1], [INPUT, 40, 6, 1])
+    ["", '<sheetProtection sheet="0"/>', "<sheetProtection/>"].each { write(workbook(protection: _1), [INPUT, 1, 1, "x"]) }
+  end
+
+  # The style of such a row is style 0, not that of the column.
+  def test_a_row_with_its_own_style_but_no_number_for_it
+    bytes = workbook(SHEET1) { |xml| xml.sub('<row r="2"', '<row r="2" customFormat="1"') }
+    assert_refuses "Input: F2 is locked on a protected sheet", bytes, [INPUT, 2, 6, 1]
+  end
+
+  def test_all_cells_are_locked_without_cell_styles
+    ["", "<cellXfs/>"].each do |styles|
+      bytes = workbook("xl/styles.xml") { |xml| xml.sub(%r{<cellXfs.*</cellXfs>}m, styles) }
+      assert_refuses "Input: B3 is locked on a protected sheet", bytes, [INPUT, 3, 2, 1]
+    end
+  end
+
+  # Total!A2:B3 as a table, given by a path from the sheet or from the top.
+  def with_table(target: "../tables/table1.xml", attributes: "", links: 1, padding: "")
+    parts = XlsxBuilder.parts
+    parts["xl/worksheets/_rels/sheet2.xml.rels"] = %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">) +
+      %(<Relationship Id="rId1" Type="#{XlsxBuilder::REL}/table" Target="#{target}"/>) * links + "</Relationships>"
+    parts["xl/tables/table1.xml"] = %(<table #{XlsxBuilder::NS} id="1" name="T" ref="A2:B3"#{attributes}><tableColumns count="2"/>#{padding}</table>)
+    XlsxBuilder.zip(parts)
+  end
+
+  def test_refuses_a_table_header
+    ["../tables/table1.xml", "./../tables/table1.xml", "/xl/tables/table1.xml"].each do |target|
+      bytes = with_table(target: target)
+      assert_refuses "Total: B2 is a table's column header", bytes, [TOTAL, 2, 2, "x"]
+      write(bytes, [TOTAL, 3, 2, 1], [TOTAL, 2, 4, 1], [TOTAL, 1, 5, 1])
+    end
+    write(with_table(attributes: ' headerRowCount="0"'), [TOTAL, 2, 2, 1])
+    assert_refuses "Total: B2 is a table's column header", with_table(attributes: ' headerRowCount="2147483647"'), [TOTAL, 2, 2, 1]
+  end
+
+  # Made by Excel, at A3:B13.
+  def test_refuses_a_cell_inside_a_pivot_table
+    path = FixturesHelper.fixture("example.xlsx") or skip "engine fixtures not available"
+    bytes = File.binread(path)
+    sheet = IronCalc.inspect_xlsx(bytes)[:sheets].index { _1[:name] == "Sheet4" }
+    assert_refuses "Sheet4: A3 is inside a pivot table", bytes, [sheet, 3, 1, 1]
+    assert_refuses "Sheet4: B13 is inside a pivot table", bytes, [sheet, 13, 2, 1]
+    write(bytes, [sheet, 2, 1, 1], [sheet, 14, 1, 1], [sheet, 3, 3, 1])
+  end
+
+  def test_a_table_with_alt_text
+    alt_text = '<extLst><ext uri="{504A1905-F514-4f6f-8877-14C23A59335A}" xmlns:x14="urn:x14"><x14:table altText="a"/></ext></extLst>'
+    bytes = with_table(padding: alt_text)
+    write(bytes, [TOTAL, 3, 2, 1])
+    assert_refuses "Total: B2 is a table's column header", bytes, [TOTAL, 2, 2, "x"]
+  end
+
+  # One read of this table takes some milliseconds, a thousand take seconds.
+  def test_many_links_to_a_table_take_no_time
+    bytes = with_table(links: 1000, padding: " " * 5_000_000)
+    assert_quick { write(bytes, [TOTAL, 3, 2, 1]) }
+  end
+
+  # Excel counts UTF-16 units, so most emoji count twice.
+  def test_refuses_text_that_is_too_long
+    assert_refuses "Input: A3 can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "x" * 32_768]
+    assert_refuses "Input: A3 can't hold more than 32767 characters", workbook, [INPUT, 3, 1, "😀" * 16_384]
+    write(workbook, [INPUT, 3, 1, "x" * 32_767])
+  end
+
   def test_refuses_what_is_not_a_cell_or_a_value
     assert_refuses "there is no sheet 2", workbook, [2, 1, 1, 5]
     assert_refuses "there is no cell at row 0, column 1", workbook, [INPUT, 0, 1, 5]
     assert_refuses "there is no cell at row 1, column 16385", workbook, [INPUT, 1, 16_385, 5]
-    assert_refuses "a cell can't hold NaN", workbook, [INPUT, 3, 2, Float::NAN]
+    assert_refuses "Input: B3 can't hold NaN", workbook, [INPUT, 3, 2, Float::NAN]
     assert_refuses "a value must be a number, a String, true, false or nil", workbook, [INPUT, 3, 2, [1]]
   end
 
@@ -205,11 +286,15 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_match(/\ATotal: .*start tag not closed/, error.message)
   end
 
+  def assert_quick
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    yield
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
+  end
+
   def test_many_duplicate_attributes_take_no_time
     bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", "<calcPr#{' a="1"' * 50_000}") }
-    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    write(bytes, [INPUT, 3, 2, 1])
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
+    assert_quick { write(bytes, [INPUT, 3, 2, 1]) }
   end
 
   def test_keeps_the_attributes_of_the_sheet_data
@@ -263,20 +348,34 @@ class WriteXlsxValuesTest < Minitest::Test
     [model.get_cell_value_by_index(*cell), model.get_style_for_cell(*cell).except(:quote_prefix)]
   end
 
-  # The cells inside an array formula or a merged range.
+  # The cells inside an array formula or a merged range, and those of a table's
+  # header or a pivot table on any sheet.
   def covered_cells(bytes, model)
+    tables = table_headers(bytes) + ranges_in(bytes, %r{\Axl/pivotTables/[^/]+\z}, "location")
     model.get_worksheets_properties.each_index.flat_map do |sheet|
-      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet)
+      ranges = array_ranges(bytes, sheet) + merged_ranges(model, sheet) + tables
       ranges.flat_map { |rows, columns| [sheet].product([*rows], [*columns]) }
     end
   end
 
   def array_ranges(bytes, sheet)
     file = IronCalc.inspect_xlsx(bytes)[:sheets][sheet][:file]
-    content(bytes, file).scan(/<f t="array"[^>]* ref="([^"]+)"/).map do |(range)|
-      first, last = range.split(":").values_at(0, -1).map { IronCalc.parse_reference_a1(_1) }
-      [first[:row]..last[:row], first[:column]..last[:column]]
-    end
+    content(bytes, file).scan(/<f t="array"[^>]* ref="([^"]+)"/).map { |(range)| rows_and_columns(range) }
+  end
+
+  def table_headers(bytes)
+    ranges_in(bytes, %r{\Axl/tables/}, "table").map { |rows, columns| [[rows.first], columns] }
+  end
+
+  # The range of a tag in each of these files.
+  def ranges_in(bytes, files, tag)
+    contents = XlsxBuilder.entries(bytes).filter_map { |name, (_, xml)| xml if name.match?(files) }
+    contents.map { |xml| rows_and_columns(xml[/<#{tag} [^>]*?\bref="([^"]+)"/, 1]) }
+  end
+
+  def rows_and_columns(range)
+    first, last = range.split(":").values_at(0, -1).map { IronCalc.parse_reference_a1(_1) }
+    [first[:row]..last[:row], first[:column]..last[:column]]
   end
 
   def merged_ranges(model, sheet)

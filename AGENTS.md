@@ -104,6 +104,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `gvl.rs` — `call_without_gvl`, which the load functions run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
   - `xlsx_package.rs` — `inspect_xlsx`: the files and sheets in an xlsx, read without the engine.
   - `xlsx_writer.rs` — `write_xlsx_values`: copies the xlsx with the changed sheets in it.
+  - `xlsx_refusals.rs` — the cells `write_xlsx_values` refuses to fill in, judged from the file itself.
   - `xlsx_sheet.rs` — writes values into the XML of one sheet.
   - `xml.rs` — going through the tags of some XML and replacing pieces of it.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.

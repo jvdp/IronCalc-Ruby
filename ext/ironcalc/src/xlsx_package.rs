@@ -95,7 +95,7 @@ pub(crate) fn read(archive: &mut Archive, file: &str) -> Result<String, String> 
     Ok(xml.trim_start_matches('\u{feff}').to_string())
 }
 
-fn read_tags<T: DeserializeOwned>(
+pub(crate) fn read_tags<T: DeserializeOwned>(
     archive: &mut Archive,
     file: &str,
     name: &str,
@@ -108,7 +108,7 @@ fn read_tags<T: DeserializeOwned>(
 }
 
 /// The tags with this name at any depth, as the engine finds them.
-fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
+pub(crate) fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
     let mut found = Vec::new();
     for tag in Tags::new(xml) {
         let tag = tag?;
@@ -149,4 +149,39 @@ fn worksheet(
         .kind
         .ends_with("worksheet")
         .then_some(Sheet { name, file }))
+}
+
+/// The files of one kind that belong to a sheet, such as its tables.
+pub(crate) fn related_files(
+    archive: &mut Archive,
+    sheet_file: &str,
+    kind: &str,
+) -> Result<Vec<String>, String> {
+    let (folder, name) = sheet_file.rsplit_once('/').unwrap_or_default();
+    let rels = format!("{folder}/_rels/{name}.rels");
+    if archive.index_for_name(&rels).is_none() {
+        return Ok(Vec::new());
+    }
+    let rels: Vec<Relationship> = read_tags(archive, &rels, "Relationship")?;
+    let rels = rels.iter().filter(|rel| rel.kind.ends_with(kind));
+    let files = rels.map(|rel| resolve(folder, &rel.target));
+    // Reading a large file again for every link to it could take minutes.
+    let mut seen = HashSet::new();
+    Ok(files.filter(|file| seen.insert(file.clone())).collect())
+}
+
+/// The path in the zip of a file that is given as seen from a folder.
+fn resolve(folder: &str, target: &str) -> String {
+    if let Some(absolute) = target.strip_prefix('/') {
+        return absolute.to_string();
+    }
+    let mut path: Vec<&str> = folder.split('/').collect();
+    for step in target.split('/') {
+        match step {
+            "." => {}
+            ".." => drop(path.pop()),
+            step => path.push(step),
+        }
+    }
+    path.join("/")
 }

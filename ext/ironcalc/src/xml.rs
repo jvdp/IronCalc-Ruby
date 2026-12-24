@@ -100,8 +100,13 @@ pub(crate) fn replace_elements(
     Ok(out)
 }
 
-/// As `replace_elements`, for the elements directly inside the root, such as
-/// `<sheetData>` in a sheet.
+/// The elements directly inside the root, such as `<sheetData>` in a sheet.
+pub(crate) fn children(xml: &str) -> Result<Vec<Element<'_>>> {
+    let root = elements(xml)?;
+    elements(root.first().map_or("", |root| root.content))
+}
+
+/// As `replace_elements`, for the elements directly inside the root.
 pub(crate) fn replace_children(
     xml: &str,
     mut change: impl FnMut(&Element) -> Result<Option<String>>,
