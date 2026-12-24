@@ -199,6 +199,9 @@ patch.check                            # => [], or why some cells can't be saved
 File.binwrite("out.xlsx", patch.to_xlsx_bytes)
 ```
 
+Both leave out the results of formulas, as those can be wrong after a change.
+Spreadsheet programs calculate them when they open the file.
+
 Loading releases Ruby's global lock, so other threads keep running and several
 workbooks can load in parallel.
 

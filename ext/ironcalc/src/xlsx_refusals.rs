@@ -84,13 +84,13 @@ fn value_problem(value: &Value) -> Option<String> {
     }
 }
 
-struct Area {
+pub(crate) struct Area {
     rows: RangeInclusive<i32>,
     columns: RangeInclusive<i32>,
 }
 
 impl Area {
-    fn parse(range: &str) -> Option<Area> {
+    pub(crate) fn parse(range: &str) -> Option<Area> {
         let (first, last) = range.split_once(':').unwrap_or((range, range));
         let (first, last) = (parse_reference_a1(first)?, parse_reference_a1(last)?);
         Some(Area {
@@ -99,13 +99,17 @@ impl Area {
         })
     }
 
-    fn contains(&self, (row, column): Position) -> bool {
+    pub(crate) fn contains(&self, (row, column): Position) -> bool {
         self.rows.contains(&row) && self.columns.contains(&column)
     }
 
     /// Whether it contains the cell, but doesn't start with it.
     fn covers(&self, cell: Position) -> bool {
         self.contains(cell) && cell != (*self.rows.start(), *self.columns.start())
+    }
+
+    pub(crate) fn last_row(&self) -> i32 {
+        *self.rows.end()
     }
 
     fn is_one_cell(&self) -> bool {

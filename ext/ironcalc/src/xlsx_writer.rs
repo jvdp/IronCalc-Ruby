@@ -7,8 +7,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, Sheet, WORKBOOK};
 use crate::xlsx_refusals::Refusals;
+use crate::xlsx_results::without_results;
 use crate::xlsx_sheet::{write_values, Value, Values};
-use crate::xml::{elements, replace_elements, Result};
+use crate::xml::{children, elements, replace_elements, Element, Result};
 
 #[derive(Deserialize)]
 pub(crate) struct Cell {
@@ -19,7 +20,8 @@ pub(crate) struct Cell {
 }
 
 /// The xlsx with these values in it. Everything else stays as it is, except
-/// that Excel recalculates the workbook when it opens it.
+/// that it has no results of formulas, and that Excel recalculates the workbook
+/// when it opens it.
 pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     let changes = changes(package, cells)?;
     match changes.problems.into_iter().next() {
@@ -49,6 +51,19 @@ impl Changes {
         self.files.insert(sheet.file.clone(), xml);
         Ok(())
     }
+
+    /// Changes every sheet, not only those that get values.
+    fn leave_out_results(&mut self, archive: &mut Archive, sheets: &[Sheet]) -> Result<()> {
+        for Sheet { name, file } in sheets {
+            let xml = match self.files.remove(file) {
+                Some(xml) => xml,
+                None => read(archive, file)?,
+            };
+            let xml = without_results(&xml).map_err(|e| format!("{name}: {e}"))?;
+            self.files.insert(file.clone(), xml);
+        }
+        Ok(())
+    }
 }
 
 fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
@@ -66,6 +81,9 @@ fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
     }
     if !changes.files.is_empty() {
         let xml = read(&mut archive, WORKBOOK)?;
+        if !is_iterative(&xml)? {
+            changes.leave_out_results(&mut archive, &inspection.sheets)?;
+        }
         let xml = recalculate_on_load(&xml)?;
         changes.files.insert(WORKBOOK.to_string(), xml);
     }
@@ -81,6 +99,12 @@ fn open(package: &[u8]) -> Result<Archive<'_>> {
         }
     }
     Ok(archive)
+}
+
+/// Whether formulas can use their own previous result, which then is data.
+fn is_iterative(xml: &str) -> Result<bool> {
+    let is_iterative = |element: &Element| element.name() == "calcPr" && element.is_true("iterate");
+    Ok(children(xml)?.iter().any(is_iterative))
 }
 
 /// Of two values for the same cell, the last one counts.

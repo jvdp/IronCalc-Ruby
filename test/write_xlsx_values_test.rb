@@ -108,14 +108,62 @@ class WriteXlsxValuesTest < Minitest::Test
       out = write(before, [INPUT, 3, 2, 250])
       old, new = [before, out].map { XlsxBuilder.entries(_1) }
       assert_equal old.keys, new.keys
-      assert_equal [WORKBOOK, SHEET1], old.keys.select { old[_1] != new[_1] }
-      expected = content(before, SHEET1)
+      assert_equal [WORKBOOK, SHEET1, SHEET2], old.keys.select { old[_1] != new[_1] }
+      expected = without_results(content(before, SHEET1))
         .sub('<dimension ref="A1:H10"/>', "")
         .sub('<row r="3" spans="1:4">', '<row r="3">')
         .sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>')
       assert_equal expected, content(out, SHEET1)
+      # C3 is filled by the array formula in C2.
+      expected = without_results(content(before, SHEET2)).sub('<c r="C3"><v>12</v></c>', '<c r="C3"></c>')
+      assert_equal expected, content(out, SHEET2)
       assert out.end_with?("kept"), "the comment of the zip"
     end
+  end
+
+  def without_results(xml) = xml.gsub(%r{</f><v>[^<]*</v>}, "</f><v></v>")
+
+  def test_leaves_out_the_results_of_formulas
+    data_table = '<c r="A20"><f t="dataTable" ref="A20:B20" r1="A1"/><v>5</v></c><c r="B20"><v>6</v></c>'
+    {
+      '<c r="A20" t="str" vm="1"><f>A1&amp;"x"</f><v>old</v></c>' => '<c r="A20"><f>A1&amp;"x"</f><v></v></c>',
+      '<c r="A20" t="e"><f t="shared" si="0"/><v>#N/A</v></c>' => '<c r="A20"><f t="shared" si="0"/><v></v></c>',
+      '<c r="A20"><f>1</f></c>' => '<c r="A20"><f>1</f></c>',
+      data_table => data_table
+    }.each do |before, after|
+      bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData>", "<row r=\"20\">#{before}</row></sheetData>") }
+      out = write(bytes, [INPUT, 3, 2, 1])
+      assert_includes content(out, SHEET2), "<row r=\"20\">#{after}</row>"
+    end
+  end
+
+  # Such as the date of the first entry, =IF(A1="","",IF(B1=0,NOW(),B1)).
+  def test_keeps_the_results_of_circular_formulas
+    bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", '<calcPr iterate="1"') }
+    assert_equal content(bytes, SHEET2), content(write(bytes, [INPUT, 3, 2, 1]), SHEET2)
+  end
+
+  def test_the_results_of_unusual_formulas
+    {
+      "<c r=\"A20\"><f/><v>5</v></c>" => "<c r=\"A20\"><f/><v>5</v></c>",
+      "<c r=\"A20\"><f></f><v>5</v></c>" => "<c r=\"A20\"><f></f><v>5</v></c>",
+      "<c r=\"A20\" t=\"inlineStr\"><f>A1</f><is><t>old</t></is></c>" => "<c r=\"A20\"><f>A1</f><v></v></c>",
+      "<c r=\"A20\"><f t=\"array\" ref=\"A20:B20\">C1:D1</f><v>5</v></c><c r=\"B20\"><f ca=\"1\"/><v>6</v></c>" =>
+        "<c r=\"A20\"><f t=\"array\" ref=\"A20:B20\">C1:D1</f><v></v></c><c r=\"B20\"><f ca=\"1\"/><v></v></c>"
+    }.each do |before, after|
+      bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData>", "<row r=\"20\">#{before}</row></sheetData>") }
+      assert_includes content(write(bytes, [INPUT, 3, 2, 1]), SHEET2), "<row r=\"20\">#{after}</row>"
+    end
+  end
+
+  def test_the_results_in_a_row_without_a_number_after_an_empty_row
+    rows = '<row r="4"/><row><c r="A5"><f>1</f><v>1</v></c></row>'
+    bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData>", "#{rows}</sheetData>") }
+    assert_includes content(write(bytes, [INPUT, 3, 2, 1]), SHEET2), '<row r="4"/><row><c r="A5"><f>1</f><v></v></c></row>'
+  end
+
+  def test_keeps_the_results_when_nothing_changes
+    assert_equal content(workbook, SHEET2), content(write(workbook), SHEET2)
   end
 
   def test_asks_for_a_recalculation
@@ -149,6 +197,7 @@ class WriteXlsxValuesTest < Minitest::Test
     end
     out = write(bytes, [TOTAL, 2, 1, "a"], [TOTAL, 8, 1, 7])
     assert_includes content(out, SHEET2), '<x:row r="8"><x:c r="A8"><x:v>7</x:v></x:c></x:row></x:sheetData>'
+    assert_includes content(out, SHEET2), "</x:f><x:v></x:v></x:c>"
     assert_includes content(out, WORKBOOK), '<x:calcPr calcId="191029" fullCalcOnLoad="1"/>'
     assert_equal ["a", 7.0], [2, 8].map { load(out).get_cell_value_by_index(TOTAL, _1, 1) }
   end
@@ -309,19 +358,19 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_refuses 'sheet "Total" has no file of its own: xl/worksheets/sheet2.xml', bytes, [INPUT, 2, 1, 1]
   end
 
-  # Writing into the file and loading it gives what the engine has after loading
-  # it and setting the same values.
+  # Writing into the file and calculating it gives what the engine has after
+  # setting the same values.
   def test_gives_what_the_engine_gives_on_its_own_test_workbooks
     dir = FixturesHelper.dir or skip "engine fixtures not available"
     written = Dir[File.join(dir, "**", "*.xlsx")].count do |path|
       bytes = File.binread(path)
       model = load(bytes)
+      next if gives_something_else_each_time?(model)
       changes = cells_to_write(bytes, model).zip(1000..).map { |cell, value| [*cell, value] }
       changes.each { model.update_cell_with_number(*_1) }
       out = load(write(bytes, *changes))
-      cells_without_formula(model).each do |cell|
-        assert_equal value_and_style(model, cell), value_and_style(out, cell), "#{path} #{cell}"
-      end
+      [model, out].each(&:evaluate)
+      all_cells(model).each { |cell| assert_equal value_and_style(model, cell), value_and_style(out, cell), "#{path} #{cell}" }
       changes.any?
     end
     assert_operator written, :>, 200
@@ -338,9 +387,16 @@ class WriteXlsxValuesTest < Minitest::Test
     cells.uniq - covered
   end
 
+  def all_cells(model)
+    model.get_all_cells.map { _1.values_at(:index, :row, :column) }
+  end
+
+  def gives_something_else_each_time?(model)
+    all_cells(model).any? { model.get_cell_formula(*_1)&.match?(/\b(NOW|TODAY|RAND\w*)\(/) }
+  end
+
   def cells_without_formula(model)
-    cells = model.get_all_cells.map { _1.values_at(:index, :row, :column) }
-    cells.reject { model.get_cell_formula(*_1) }
+    all_cells(model).reject { model.get_cell_formula(*_1) }
   end
 
   # Text such as '123 has a quote prefix in its style. The engine drops that when

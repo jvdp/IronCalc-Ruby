@@ -95,12 +95,7 @@ fn write_into<T>(
     mut write: impl FnMut(Option<&Element>, i32, T) -> Result<String>,
 ) -> Result<String> {
     let mut values = values.into_iter().peekable();
-    let mut at = 0;
-    let mut xml = replace_elements(parent.content, |element| {
-        if element.name() != name {
-            return Ok(None);
-        }
-        at = number(element, at)?;
+    let mut xml = replace_numbered(parent.content, name, number, |element, at| {
         let mut xml = String::new();
         while let Some((number, value)) = values.next_if(|(number, _)| *number < at) {
             xml += &write(None, number, value)?;
@@ -115,6 +110,47 @@ fn write_into<T>(
         xml += &write(None, number, value)?;
     }
     Ok(xml)
+}
+
+/// As `replace_elements`, for the rows of a sheet or the cells of a row, with
+/// the number of each. `number` gives it from the one before.
+fn replace_numbered(
+    xml: &str,
+    name: &str,
+    number: impl Fn(&Element, i32) -> Result<i32>,
+    mut change: impl FnMut(&Element, i32) -> Result<Option<String>>,
+) -> Result<String> {
+    let mut at = 0;
+    replace_elements(xml, |element| {
+        if element.name() != name {
+            return Ok(None);
+        }
+        at = number(element, at)?;
+        change(element, at)
+    })
+}
+
+/// As `replace_elements`, for the cells of a sheet, with the place of each.
+pub(crate) fn replace_cells(
+    xml: &str,
+    mut change: impl FnMut(&Element, Position) -> Result<Option<String>>,
+) -> Result<String> {
+    replace_children(xml, |element| match element.name() {
+        "sheetData" if !element.content.is_empty() => {
+            let rows = replace_numbered(element.content, "row", row_number, |row, number| {
+                if row.content.is_empty() {
+                    return Ok(None);
+                }
+                let column = |cell: &Element, before| column_number(cell, number, before);
+                let cells = replace_numbered(row.content, "c", column, |cell, column| {
+                    change(cell, (number, column))
+                })?;
+                Ok(Some(row.with_content(&cells)))
+            })?;
+            Ok(Some(element.with_content(&rows)))
+        }
+        _ => Ok(None),
+    })
 }
 
 /// A row without a number comes right after the one before it.
