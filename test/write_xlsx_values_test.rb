@@ -359,17 +359,14 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_refuses 'sheet "Total" has no file of its own: xl/worksheets/sheet2.xml', bytes, [INPUT, 2, 1, 1]
   end
 
-  # These hold RANDARRAY and NOW, which give something else each time.
-  RANDOM = %w[DynamicArrays.xlsx NOW_TODAY.xlsx]
-
   # Writing into the file and calculating it gives what the engine has after
   # setting the same values.
   def test_gives_what_the_engine_gives_on_its_own_test_workbooks
     dir = FixturesHelper.dir or skip "engine fixtures not available"
-    paths = Dir[File.join(dir, "**", "*.xlsx")].reject { |path| RANDOM.include?(File.basename(path)) }
-    written = paths.count do |path|
+    written = Dir[File.join(dir, "**", "*.xlsx")].count do |path|
       bytes = File.binread(path)
       model = load(bytes)
+      next if gives_something_else_each_time?(model)
       changes = cells_to_write(bytes, model).zip(1000..).map { |cell, value| [*cell, value] }
       changes.each { model.update_cell_with_number(*_1) }
       out = load(write(bytes, *changes))
@@ -393,6 +390,10 @@ class WriteXlsxValuesTest < Minitest::Test
 
   def all_cells(model)
     model.get_all_cells.map { _1.values_at(:index, :row, :column) }
+  end
+
+  def gives_something_else_each_time?(model)
+    all_cells(model).any? { model.get_cell_formula(*_1)&.match?(/\b(NOW|TODAY|RAND\w*)\(/) }
   end
 
   def cells_without_formula(model)
