@@ -5,7 +5,7 @@ use xlsx::base::expressions::utils::parse_reference_a1;
 
 use crate::xlsx_package::{find_tags, read, read_tags, related_files, Archive};
 use crate::xlsx_sheet::{Position, Value};
-use crate::xml::{elements, Element, Result};
+use crate::xml::{children, elements, Element, Result};
 
 /// The most text a cell can hold, in UTF-16 code units.
 const MAX_TEXT: usize = 32_767;
@@ -29,30 +29,27 @@ impl Refusals {
             pivots: pivot_tables(archive, file)?,
             ..Default::default()
         };
-        for worksheet in elements(xml)? {
-            for element in elements(worksheet.content)? {
-                match element.name() {
-                    "sheetData" => refusals.arrays = arrays(element.content)?,
-                    "mergeCells" => refusals.merged = merged(element.content)?,
-                    "sheetProtection" if element.is_true("sheet") => {
-                        refusals.locked = Some(locked_styles(archive)?);
-                    }
-                    _ => {}
+        for element in children(xml)? {
+            match element.name() {
+                "sheetData" => refusals.arrays = arrays(element.content)?,
+                "mergeCells" => refusals.merged = merged(element.content)?,
+                "sheetProtection" if element.is_true("sheet") => {
+                    refusals.locked = Some(locked_styles(archive)?);
                 }
+                _ => {}
             }
         }
         Ok(refusals)
     }
 
-    /// Why this value can't go into a cell, which is `None` if it is new.
+    /// Why this value can't go into a cell.
     pub(crate) fn problem(
         &self,
+        cell: &Element,
         at: Position,
-        cell: Option<&Element>,
-        style: Option<&str>,
         value: &Value,
     ) -> Result<Option<String>> {
-        let content = elements(cell.map_or("", |cell| cell.content))?;
+        let content = elements(cell.content)?;
         let has_formula = content.iter().any(|element| element.name() == "f");
         let covers = |areas: &[Area]| areas.iter().any(|area| area.covers(at));
         let contains = |areas: &[Area]| areas.iter().any(|area| area.contains(at));
@@ -62,15 +59,16 @@ impl Refusals {
             (covers(&self.arrays), "is inside an array formula's range"),
             (contains(&self.headers), "is a table's column header"),
             (contains(&self.pivots), "is inside a pivot table"),
-            (self.is_locked(style), "is locked on a protected sheet"),
+            (self.is_locked(cell), "is locked on a protected sheet"),
         ];
         let first = problems.iter().find(|(applies, _)| *applies);
         let first = first.map(|(_, problem)| problem.to_string());
         Ok(value_problem(value).or(first))
     }
 
-    fn is_locked(&self, style: Option<&str>) -> bool {
-        let style = style.and_then(|style| style.parse().ok()).unwrap_or(0);
+    fn is_locked(&self, cell: &Element) -> bool {
+        let style = cell.attribute("s").and_then(|style| style.parse().ok());
+        let style = style.unwrap_or(0);
         let locked = self.locked.as_ref();
         locked.is_some_and(|locked| locked.get(style).copied().unwrap_or(true))
     }

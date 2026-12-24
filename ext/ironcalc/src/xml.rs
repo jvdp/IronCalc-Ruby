@@ -103,6 +103,23 @@ pub(crate) fn replace_elements(
     Ok(out)
 }
 
+/// The elements directly inside the root, such as `<sheetData>` in a sheet.
+pub(crate) fn children(xml: &str) -> Result<Vec<Element<'_>>> {
+    let root = elements(xml)?;
+    elements(root.first().map_or("", |root| root.content))
+}
+
+/// As `replace_elements`, for the elements directly inside the root.
+pub(crate) fn replace_children(
+    xml: &str,
+    mut change: impl FnMut(&Element) -> Result<Option<String>>,
+) -> Result<String> {
+    replace_elements(xml, |root| {
+        let content = replace_elements(root.content, &mut change)?;
+        Ok(Some(root.with_content(&content)))
+    })
+}
+
 type Piece<'a> = (&'a str, Option<Element<'a>>);
 
 /// The next element, or what is between two, such as a line break.
@@ -128,6 +145,16 @@ fn next_piece<'a>(xml: &'a str, reader: &mut Reader<&'a [u8]>) -> Result<Option<
 }
 
 impl Element<'_> {
+    /// An empty element that isn't in the XML yet, from its name and attributes.
+    pub(crate) fn new(tag: String) -> Element<'static> {
+        let name_length = tag.find(' ').unwrap_or(tag.len());
+        Element {
+            tag: BytesStart::from_content(tag, name_length),
+            xml: "",
+            content: "",
+        }
+    }
+
     fn full_name(&self) -> &str {
         self.tag.name().0
     }
