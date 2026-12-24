@@ -176,9 +176,9 @@ To check an xlsx you don't trust before loading it, `inspect_xlsx(xlsx_bytes)` l
 the files in it with their unpacked sizes, and its sheets: a small xlsx can
 unpack to more than fits in memory.
 
-Saving keeps only what IronCalc knows, so charts, pictures and data validation
-in a file you didn't make are lost. To fill in values and keep the rest, write
-them into the file itself:
+Saving builds a new file from what IronCalc knows, so charts, pictures and data
+validation in a file you didn't make are lost. To keep them, fill in the values
+with `write_xlsx_values`. It copies the original file and puts them in:
 
 ```ruby
 xlsx_bytes = File.binread("in.xlsx")
@@ -188,7 +188,7 @@ File.binwrite("out.xlsx", xlsx_bytes)
 
 To also read the workbook, or see what its formulas give with the new values, use
 `IronCalc::XlsxPatch`. It works like a `Model` that only changes values, and
-saves them into the original file:
+saves a copy of the original file with those in it:
 
 ```ruby
 patch = IronCalc::XlsxPatch.new(File.binread("in.xlsx"), "en", "UTC", "en")
