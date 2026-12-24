@@ -20,7 +20,8 @@ pub(crate) struct Cell {
 }
 
 /// The xlsx with these values in it. Everything else stays as it is, except
-/// that Excel recalculates the workbook when it opens it.
+/// that it has no results of formulas, and that Excel recalculates the workbook
+/// when it opens it.
 pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     let changes = changes(package, cells)?;
     match changes.problems.into_iter().next() {
