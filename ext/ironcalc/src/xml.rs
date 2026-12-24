@@ -82,8 +82,8 @@ impl Tag<'_> {
         self.content.name().0
     }
 
-    /// The name without the prefix, or nothing for a tag with another prefix, such
-    /// as the `<xdr:row>` of a form control.
+    /// The name without the prefix. Empty for a tag with another prefix: the
+    /// `<xdr:row>` of a form control isn't a row of the sheet.
     pub(crate) fn name(&self) -> &str {
         let name = self.full_name().strip_prefix(self.prefix);
         name.filter(|name| !name.contains(':')).unwrap_or_default()
@@ -111,7 +111,7 @@ impl Tag<'_> {
         value.is_some_and(|value| value == "1" || value == "true")
     }
 
-    /// The inside of the tag without some of its attributes.
+    /// What is between the `<` and the `>`, without some of the attributes.
     pub(crate) fn without(&self, dropped: &[&str]) -> String {
         // Checking for duplicates takes very long on a tag with many of them.
         let mut attributes = self.content.attributes();

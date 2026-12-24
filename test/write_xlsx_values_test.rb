@@ -160,7 +160,7 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_includes content(out, SHEET2), '<row><c/><c><v>10</v></c><c r="C1"><v>11</v></c></row><row r="3"><c r="A3"><v>12</v></c></row><row r="4"/><row><c><v>13</v></c></row>'
   end
 
-  # The format doesn't allow that, but it shouldn't end the process either.
+  # The format doesn't allow this, but it shouldn't crash the process.
   def test_a_dimension_after_the_cells
     dimension = '<dimension ref="A1:D3"/>'
     bytes = workbook(SHEET2) { |xml| xml.sub(dimension, "").sub("</sheetData>", "</sheetData>#{dimension}") }
@@ -199,6 +199,7 @@ class WriteXlsxValuesTest < Minitest::Test
     }.each do |problem, change|
       assert_refuses problem, workbook(SHEET2) { |xml| xml.sub(*change) }, [TOTAL, 8, 1, 1]
     end
+    # Marks the last file in the zip as encrypted.
     encrypted = workbook
     encrypted.setbyte(encrypted.rindex("PK\x01\x02".b) + 8, 1)
     assert_refuses "xl/media/image1.png is encrypted", encrypted, [INPUT, 3, 2, 1]
@@ -248,8 +249,8 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_operator written, :>, 200
   end
 
-  # Three that hold a number or text, one at the end of a row, and one in a new
-  # row, each as [sheet, row, column].
+  # Three cells that hold a number or text, one at the end of a row, and one in a
+  # new row, each as [sheet, row, column].
   def cells_to_write(bytes, model)
     covered = covered_cells(bytes, model)
     filled = cells_without_formula(model).select { %i[number text].include?(model.get_cell_type(*_1)) } - covered
@@ -264,7 +265,8 @@ class WriteXlsxValuesTest < Minitest::Test
     cells.reject { model.get_cell_formula(*_1) }
   end
 
-  # The engine drops the quote prefix from the style of text that becomes a number.
+  # Text such as '123 has a quote prefix in its style. The engine drops that when
+  # the cell becomes a number.
   def value_and_style(model, cell)
     [model.get_cell_value_by_index(*cell), model.get_style_for_cell(*cell).except(:quote_prefix)]
   end
