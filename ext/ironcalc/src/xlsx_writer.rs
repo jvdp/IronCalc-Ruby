@@ -5,7 +5,7 @@ use serde::Deserialize;
 use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
+use crate::xlsx_package::{inspect, read, Archive, Sheet, WORKBOOK};
 use crate::xlsx_refusals::Refusals;
 use crate::xlsx_sheet::{write_values, Value, Values};
 use crate::xml::{elements, replace_elements, Result};
@@ -39,6 +39,18 @@ struct Changes {
     problems: Vec<String>,
 }
 
+impl Changes {
+    fn fill_in(&mut self, archive: &mut Archive, sheet: &Sheet, values: Values) -> Result<()> {
+        let xml = read(archive, &sheet.file)?;
+        let refusals = Refusals::new(archive, &sheet.file, &xml)?;
+        let (xml, problems) = write_values(&xml, values, refusals)?;
+        let problems = problems.iter().map(|p| format!("{}: {p}", sheet.name));
+        self.problems.extend(problems);
+        self.files.insert(sheet.file.clone(), xml);
+        Ok(())
+    }
+}
+
 fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
     let inspection = inspect(package)?;
     if let Some(problem) = inspection.problems.into_iter().next() {
@@ -49,12 +61,8 @@ fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
     for (index, values) in values_by_sheet(cells)? {
         let sheet = inspection.sheets.get(index);
         let sheet = sheet.ok_or_else(|| format!("there is no sheet {index}"))?;
-        let xml = read(&mut archive, &sheet.file)?;
-        let (xml, problems) = fill_in(&mut archive, &sheet.file, &xml, values)
-            .map_err(|e| format!("{}: {e}", sheet.name))?;
-        let problems = problems.iter().map(|p| format!("{}: {p}", sheet.name));
-        changes.problems.extend(problems);
-        changes.files.insert(sheet.file.clone(), xml);
+        let filled = changes.fill_in(&mut archive, sheet, values);
+        filled.map_err(|e| format!("{}: {e}", sheet.name))?;
     }
     if !changes.files.is_empty() {
         let xml = read(&mut archive, WORKBOOK)?;
@@ -73,17 +81,6 @@ fn open(package: &[u8]) -> Result<Archive<'_>> {
         }
     }
     Ok(archive)
-}
-
-/// The XML of the sheet with these values in it, and the problems with them.
-fn fill_in(
-    archive: &mut Archive,
-    file: &str,
-    xml: &str,
-    values: Values,
-) -> Result<(String, Vec<String>)> {
-    let refusals = Refusals::new(archive, file, xml)?;
-    write_values(xml, values, refusals)
 }
 
 /// Of two values for the same cell, the last one counts.
