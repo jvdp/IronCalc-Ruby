@@ -55,6 +55,7 @@ struct Cell<'a> {
 impl Cell<'_> {
     fn leave_out_result(&self, edit: &mut Edit) {
         if let (Some(start), Some(new_value)) = (&self.start, self.new_value()) {
+            // With `t="str"`, Euro-Office and ONLYOFFICE keep an empty text.
             edit.replace(&start.range, &format!("<{}>", start.without(&["t", "vm"])));
             edit.replace(&self.value, &new_value);
         }
@@ -64,8 +65,9 @@ impl Cell<'_> {
     fn new_value(&self) -> Option<String> {
         match &self.formula {
             Some(formula) if is_kind(formula, "dataTable") => None,
-            // Some programs keep an empty text as the result.
+            // The engine prints a message for each formula without a `<v>`.
             Some(formula) => Some(format!("<{0}v></{0}v>", formula.prefix)),
+            // Excel may not accept an empty `<v>` in a cell without a formula.
             None if self.is_filled => Some(String::new()),
             None => None,
         }
