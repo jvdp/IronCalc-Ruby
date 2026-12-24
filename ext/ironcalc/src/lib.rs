@@ -231,6 +231,12 @@ fn inspect_xlsx(xlsx_bytes: Bytes) -> Result<magnus::Value, Error> {
     to_ruby(&inspection)
 }
 
+fn check_xlsx_values(xlsx_bytes: Bytes, cells: magnus::Value) -> Result<Vec<String>, Error> {
+    let cells: Vec<xlsx_writer::Cell> = from_ruby(cells)?;
+    let problems = move || xlsx_writer::problems(&xlsx_bytes, &cells).map_err(|e| e.to_string());
+    call_without_gvl(problems)?.map_err(workbook_error)
+}
+
 fn write_xlsx_values(ruby: &Ruby, xlsx_bytes: Bytes, cells: magnus::Value) -> Result<RString, Error> {
     let cells: Vec<xlsx_writer::Cell> = from_ruby(cells)?;
     let write = move || xlsx_writer::write(&xlsx_bytes, &cells).map_err(|e| e.to_string());
@@ -310,6 +316,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_module_function("get_supported_locales", function!(supported_locales, 0))?;
     module.define_module_function("get_all_timezones", function!(all_timezones, 0))?;
     module.define_module_function("inspect_xlsx", function!(inspect_xlsx, 1))?;
+    module.define_module_function("check_xlsx_values", function!(check_xlsx_values, 2))?;
     module.define_module_function("write_xlsx_values", function!(write_xlsx_values, 2))?;
 
     // Raw API: IronCalc::Model

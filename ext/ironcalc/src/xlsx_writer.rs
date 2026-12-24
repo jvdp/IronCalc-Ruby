@@ -5,7 +5,7 @@ use serde::Deserialize;
 use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
+use crate::xlsx_package::{inspect, read, Archive, Sheet, WORKBOOK};
 use crate::xlsx_refusals::Refusals;
 use crate::xlsx_sheet::{write_values, Value, Values};
 use crate::xml::{elements, replace_elements, Result};
@@ -21,31 +21,66 @@ pub(crate) struct Cell {
 /// The xlsx with these values in it. Everything else stays as it is, except
 /// that Excel recalculates the workbook when it opens it.
 pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
+    let changes = changes(package, cells)?;
+    match changes.problems.into_iter().next() {
+        Some(problem) => Err(problem.into()),
+        None => replace_files(open(package)?, &changes.files),
+    }
+}
+
+/// Why these values can't be written, with one reason for each cell.
+pub(crate) fn problems(package: &[u8], cells: &[Cell]) -> Result<Vec<String>> {
+    Ok(changes(package, cells)?.problems)
+}
+
+#[derive(Default)]
+struct Changes {
+    files: HashMap<String, String>,
+    problems: Vec<String>,
+}
+
+impl Changes {
+    fn fill_in(&mut self, archive: &mut Archive, sheet: &Sheet, values: Values) -> Result<()> {
+        let xml = read(archive, &sheet.file)?;
+        let refusals = Refusals::new(archive, &sheet.file, &xml)?;
+        let (xml, problems) = write_values(&xml, values, refusals)?;
+        let problems = problems.iter().map(|p| format!("{}: {p}", sheet.name));
+        self.problems.extend(problems);
+        self.files.insert(sheet.file.clone(), xml);
+        Ok(())
+    }
+}
+
+fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
     let inspection = inspect(package)?;
     if let Some(problem) = inspection.problems.into_iter().next() {
         return Err(problem.into());
     }
-    let sheets = values_by_sheet(cells)?;
-    let mut archive = ZipArchive::new(Cursor::new(package))?;
-    let mut changed = HashMap::new();
-    for (index, values) in sheets {
+    let mut archive = open(package)?;
+    let mut changes = Changes::default();
+    for (index, values) in values_by_sheet(cells)? {
         let sheet = inspection.sheets.get(index);
         let sheet = sheet.ok_or_else(|| format!("there is no sheet {index}"))?;
-        let xml = read(&mut archive, &sheet.file)?;
-        let xml = fill_in(&mut archive, &sheet.file, &xml, values);
-        let xml = xml.map_err(|e| format!("{}: {e}", sheet.name))?;
-        changed.insert(sheet.file.as_str(), xml);
+        let filled = changes.fill_in(&mut archive, sheet, values);
+        filled.map_err(|e| format!("{}: {e}", sheet.name))?;
     }
-    if !changed.is_empty() {
+    if !changes.files.is_empty() {
         let xml = read(&mut archive, WORKBOOK)?;
-        changed.insert(WORKBOOK, recalculate_on_load(&xml)?);
+        let xml = recalculate_on_load(&xml)?;
+        changes.files.insert(WORKBOOK.to_string(), xml);
     }
-    replace_files(archive, &changed)
+    Ok(changes)
 }
 
-fn fill_in(archive: &mut Archive, file: &str, xml: &str, values: Values) -> Result<String> {
-    let refusals = Refusals::new(archive, file, xml)?;
-    write_values(xml, values, refusals)
+fn open(package: &[u8]) -> Result<Archive<'_>> {
+    let mut archive = ZipArchive::new(Cursor::new(package))?;
+    for index in 0..archive.len() {
+        let file = archive.by_index_raw(index)?;
+        if file.encrypted() {
+            return Err(format!("{} is encrypted", file.name()?).into());
+        }
+    }
+    Ok(archive)
 }
 
 /// Of two values for the same cell, the last one counts.
@@ -68,15 +103,12 @@ fn check(cell: &Cell) -> Result<()> {
     }
 }
 
-fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Result<Vec<u8>> {
+fn replace_files(mut archive: Archive, changed: &HashMap<String, String>) -> Result<Vec<u8>> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     writer.set_raw_comment(archive.comment().into())?;
     for index in 0..archive.len() {
         let file = archive.by_index_raw(index)?;
         let name = file.name()?.into_owned();
-        if file.encrypted() {
-            return Err(format!("{name} is encrypted").into());
-        }
         match changed.get(name.as_str()) {
             Some(xml) => {
                 let options = file.options();

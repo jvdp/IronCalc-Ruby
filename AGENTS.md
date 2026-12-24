@@ -23,7 +23,7 @@ What survives in `ext/`: section banners, and notes that stop a plausible "fix" 
 
 - **Native methods mirror the engine**: every method implemented in Rust has the name of an engine method and takes its signature (same parameters, same order, all positional). No renames, not even to Python's spelling. `rake parity` enforces this; the few natives with no engine counterpart are listed in `NATIVE_EXTRAS`.
 - **Types map mechanically**: `Option<T>` → a required argument that accepts `nil` (no keyword arguments, no defaults); a struct (`Style`, `Area`, `CellIndex`, `SheetProperties`, …) → a Hash keyed by its field names as Symbols, never spread into separate arguments (structs that derive serde cross via `serde_magnus`, through `to_ruby` / `from_ruby` in `model.rs`, which accept Symbol or String keys on the way in); a tuple → an Array; `Result<T, String>` → returns `T`, raises `IronCalc::Error` with the message; enums → Strings/Symbols as below.
-- **Where the engine signature causes real friction, add a helper under a different name** in the Ruby layer (`lib/ironcalc/model.rb`), on top of the engine-named method (`valid_defined_name?` over `is_valid_defined_name`). Don't reshape the engine-named one. Methods implemented in Ruby are helpers by definition, so they need no bookkeeping.
+- **Where the engine signature causes real friction, add a helper under a different name** in the Ruby layer (`lib/ironcalc/model.rb`), on top of the engine-named method (`valid_defined_name?` over `is_valid_defined_name`). Don't reshape the engine-named one. Methods implemented in Ruby are helpers by definition, so they need no bookkeeping. The exception is `XlsxPatch`, a Ruby class whose methods have the name and parameters of the `Model` methods they call.
 
 **Where fidelity and ergonomics genuinely clash, that is the maintainer's call, not the agent's** — surface the choice rather than deciding it. Existing resolutions are recorded under "Idiomatic-Ruby divergences" below.
 
@@ -66,6 +66,7 @@ bundle exec ruby -Itest test/surface_test.rb -n test_NAME
 - `defined_names_test.rb` — defined names on both APIs, including xlsx and icalc round-trips and undo coverage.
 - `load_threads_test.rb` — other threads during a load, loads at the same time, and interrupted loads.
 - `inspect_xlsx_test.rb` — `inspect_xlsx` on synthetic workbooks from `xlsx_builder.rb`, and against the engine on all of its test workbooks.
+- `xlsx_patch_test.rb` — `XlsxPatch`: that it reads like a `Model` and saves each kind of change.
 - `write_xlsx_values_test.rb` — `write_xlsx_values` on synthetic workbooks, and against the engine on its test workbooks.
 - `utils_test.rb` — the module-level utility functions.
 - `calc_tests_test.rb` — formula-evaluation regression guard: one test per `calc_tests/**/*.xlsx` fixture, loaded once unevaluated (Excel's cached values) vs once evaluated (IronCalc's recompute), compared cell-by-cell with the engine's relative epsilon (and per-file `METADATA!A1` epsilon/locale overrides, read as cell *content* — the formatted value shows `#VALUE!`). This re-validates the *engine* through the binding on every dependency bump.
@@ -107,8 +108,9 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `xlsx_refusals.rs` — the cells `write_xlsx_values` refuses to fill in, judged from the file itself.
   - `xlsx_sheet.rs` — writes values into the XML of one sheet.
   - `xml.rs` — going through the tags of some XML and replacing pieces of it.
-- **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
+- **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb` and `xlsx_patch.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
+- **`lib/ironcalc/xlsx_patch.rb`** — `XlsxPatch`: a `Model` plus the changed values, saved with `write_xlsx_values`. It changes values only; formulas, styles, rows or sheets would need a different way of saving, which is the maintainer's call.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.
 
 **Coordinates everywhere:** `sheet` is a 0-based `u32`; `row`/`column` are 1-based.

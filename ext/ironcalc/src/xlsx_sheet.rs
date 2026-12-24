@@ -27,7 +27,8 @@ type RowValues<'a> = BTreeMap<i32, &'a Value>;
 /// A row and a column.
 pub(crate) type Position = (i32, i32);
 
-/// The XML of a sheet with these values in it. A sheet looks like this:
+/// The XML of a sheet with these values in it, and why some can't be written.
+/// A sheet looks like this:
 ///
 /// ```xml
 /// <worksheet>
@@ -44,10 +45,15 @@ pub(crate) type Position = (i32, i32);
 ///
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
-pub(crate) fn write_values(xml: &str, mut values: Values, refusals: Refusals) -> Result<String> {
+pub(crate) fn write_values(
+    xml: &str,
+    mut values: Values,
+    refusals: Refusals,
+) -> Result<(String, Vec<String>)> {
     let mut sheet = Sheet {
         column_styles: Vec::new(),
         refusals,
+        problems: Vec::new(),
     };
     let xml = replace_children(xml, |element| match element.name() {
         // It is optional, and new cells can be outside it.
@@ -60,7 +66,7 @@ pub(crate) fn write_values(xml: &str, mut values: Values, refusals: Refusals) ->
         _ => Ok(None),
     })?;
     match values.is_empty() {
-        true => Ok(xml),
+        true => Ok((xml, sheet.problems)),
         false => Err("it has no place for cells".into()),
     }
 }
@@ -86,7 +92,7 @@ fn write_into<T>(
     name: &str,
     values: BTreeMap<i32, T>,
     number: impl Fn(&Element, i32) -> Result<i32>,
-    write: impl Fn(Option<&Element>, i32, T) -> Result<String>,
+    mut write: impl FnMut(Option<&Element>, i32, T) -> Result<String>,
 ) -> Result<String> {
     let mut values = values.into_iter().peekable();
     let mut at = 0;
@@ -138,10 +144,11 @@ fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
 struct Sheet {
     column_styles: ColumnStyles,
     refusals: Refusals,
+    problems: Vec<String>,
 }
 
 impl Sheet {
-    fn rows(&self, sheet_data: &Element, values: Values) -> Result<String> {
+    fn rows(&mut self, sheet_data: &Element, values: Values) -> Result<String> {
         let p = sheet_data.prefix();
         let new_row = |number| Element::new(format!(r#"{p}row r="{number}""#));
         let write = |row: Option<&Element>, number: i32, values| match row {
@@ -152,7 +159,7 @@ impl Sheet {
         Ok(sheet_data.with_content(&rows))
     }
 
-    fn row(&self, row: &Element, number: i32, values: RowValues) -> Result<String> {
+    fn row(&mut self, row: &Element, number: i32, values: RowValues) -> Result<String> {
         let column = |cell: &Element, before| column_number(cell, number, before);
         let write = |cell: Option<&Element>, column, value: &Value| {
             let at = (number, column);
@@ -178,11 +185,11 @@ impl Sheet {
         Element::new(format!(r#"{}c r="{}"{style}"#, row.prefix(), cell_name(at)))
     }
 
-    fn fill_in_cell(&self, cell: &Element, at: Position, value: &Value) -> Result<String> {
-        match self.refusals.problem(cell, at, value)? {
-            Some(problem) => Err(format!("{} {problem}", cell_name(at)).into()),
-            None => Ok(with_value(cell, value)),
-        }
+    fn fill_in_cell(&mut self, cell: &Element, at: Position, value: &Value) -> Result<String> {
+        let problem = self.refusals.problem(cell, at, value)?;
+        let problem = problem.map(|problem| format!("{} {problem}", cell_name(at)));
+        self.problems.extend(problem);
+        Ok(with_value(cell, value))
     }
 }
 
