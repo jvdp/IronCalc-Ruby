@@ -5,8 +5,7 @@ use serde::de::DeserializeOwned;
 /// The start and end tags in some XML, in order. `<a/>` counts as `<a></a>`.
 pub(crate) struct Tags<'a> {
     reader: Reader<&'a [u8]>,
-    /// How many tags are open.
-    depth: usize,
+    open_tags: usize,
 }
 
 pub(crate) struct Tag<'a> {
@@ -19,7 +18,10 @@ impl<'a> Tags<'a> {
     pub(crate) fn new(xml: &'a str) -> Self {
         let mut reader = Reader::from_str(xml);
         reader.config_mut().expand_empty_elements = true;
-        Tags { reader, depth: 0 }
+        Tags {
+            reader,
+            open_tags: 0,
+        }
     }
 }
 
@@ -29,8 +31,8 @@ impl<'a> Iterator for Tags<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let (content, is_end) = match self.reader.read_event() {
-                Ok(Event::Eof) if self.depth > 0 => {
-                    self.depth = 0;
+                Ok(Event::Eof) if self.open_tags > 0 => {
+                    self.open_tags = 0;
                     let error = "a tag isn't closed".to_string();
                     return Some(Err(DeError::Custom(error)));
                 }
@@ -41,8 +43,8 @@ impl<'a> Iterator for Tags<'a> {
                 Err(error) => return Some(Err(error.into())),
             };
             match is_end {
-                true => self.depth -= 1,
-                false => self.depth += 1,
+                true => self.open_tags -= 1,
+                false => self.open_tags += 1,
             }
             return Some(Ok(Tag { content, is_end }));
         }
@@ -50,13 +52,13 @@ impl<'a> Iterator for Tags<'a> {
 }
 
 impl Tag<'_> {
-    /// The name without the prefix, whatever that is.
+    /// The name without its prefix, such as `sheet` for `<x:sheet>`.
     pub(crate) fn local_name(&self) -> &str {
         self.content.local_name().into_inner()
     }
 
-    /// The attributes by their names without a prefix. Two with the same name are
-    /// an error.
+    /// The attributes as a struct. Its fields have the names without their
+    /// prefix, such as `id` for `r:id`.
     pub(crate) fn attributes<T: DeserializeOwned>(&self) -> Result<T, DeError> {
         let attributes = self.content.attributes();
         T::deserialize(attributes.into_map_access(XmlVersion::Implicit1_0, ""))
