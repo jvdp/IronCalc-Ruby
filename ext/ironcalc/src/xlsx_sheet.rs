@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::ops::{Range, RangeInclusive};
+use std::ops::RangeInclusive;
 
 use quick_xml::escape::partial_escape;
 use serde::Deserialize;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use crate::xml::{Edit, Tag, Tags};
+use crate::xml::{elements, replace_elements, Element, Result};
 
 #[derive(Deserialize)]
 #[serde(
@@ -24,35 +23,8 @@ pub(crate) enum Value {
 pub(crate) type Values<'a> = BTreeMap<i32, RowValues<'a>>;
 type RowValues<'a> = BTreeMap<i32, &'a Value>;
 type Position = (i32, i32);
-pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// The XML of a sheet with these values in it.
-pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
-    let sheet = read_sheet(xml, &values)?;
-    let Some(start_of_rows) = &sheet.start_of_rows else {
-        return Err("it has no place for cells".into());
-    };
-    let p = sheet.prefix;
-    let mut edit = Edit::new(xml);
-    edit.replace(&sheet.dimension, "");
-    // An empty sheet has a `<sheetData/>`, which has to be opened for the rows.
-    edit.replace(
-        &start_of_rows.range,
-        &format!("<{}>", start_of_rows.without(&[])),
-    );
-    for (row, values) in values {
-        match sheet.rows.get(&row) {
-            Some(tag) => sheet.change_row(&mut edit, row, tag, values)?,
-            None => edit.insert(sheet.place_for_row(row), &sheet.new_row(row, values)),
-        }
-    }
-    if start_of_rows.is_empty {
-        edit.insert(sheet.end_of_rows, &format!("</{p}sheetData>"));
-    }
-    Ok(edit.finish()?)
-}
-
-/// Where things are in the XML of a sheet, which looks like this:
+/// The XML of a sheet with these values in it. A sheet looks like this:
 ///
 /// ```xml
 /// <worksheet>
@@ -69,151 +41,156 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
 ///
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
-#[derive(Default)]
-struct Sheet<'a> {
-    prefix: &'a str,
-    /// The columns that each `<col>` is about, and their style.
-    column_styles: Vec<(RangeInclusive<i32>, String)>,
-    row_starts: BTreeMap<i32, usize>,
-    /// The start tags of the rows that get values.
-    rows: BTreeMap<i32, Tag<'a>>,
-    /// Where the cells of those rows are.
-    cells: BTreeMap<Position, Range<usize>>,
-    /// Left out when writing: it is optional, and new cells can be outside it.
-    dimension: Range<usize>,
-    start_of_rows: Option<Tag<'a>>,
-    end_of_rows: usize,
-}
-
-fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>> {
+pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
+    let mut values = Some(values);
     let mut sheet = Sheet::default();
-    let mut at = (0, 0);
-    let mut start_of_cell = 0;
-    for tag in Tags::new(xml) {
-        let tag = tag?;
-        let Range { start, end } = tag.range;
-        // `Edit` goes from front to back, so a dimension after the rows stays.
-        let has_rows = sheet.start_of_rows.is_some();
-        match (tag.name(), tag.is_end) {
-            ("worksheet", false) => sheet.prefix = tag.prefix,
-            ("dimension", false) if !has_rows => sheet.dimension = start..end,
-            ("dimension", true) if !has_rows => sheet.dimension.end = end,
-            ("col", false) => sheet.column_styles.extend(column_style(&tag)),
-            ("sheetData", false) => sheet.start_of_rows = Some(tag),
-            ("sheetData", true) => sheet.end_of_rows = start,
-            ("row", false) => {
-                let row = row_number(&tag, at.0).ok_or("its rows aren't numbered in order")?;
-                at = (row, 0);
-                sheet.row_starts.insert(row, start);
-                if values.contains_key(&row) {
-                    sheet.rows.insert(row, tag);
-                }
+    let xml = replace_elements(xml, |worksheet| {
+        let content = replace_elements(worksheet.content, |element| match element.name() {
+            // It is optional, and new cells can be outside it.
+            "dimension" => Ok(Some(String::new())),
+            "cols" => {
+                sheet.column_styles = column_styles(element)?;
+                Ok(None)
             }
-            ("c", false) => {
-                at = cell_position(&tag, at).ok_or("its cells aren't numbered in order")?;
-                start_of_cell = start;
+            "sheetData" => {
+                sheet.prefix = element.prefix().to_string();
+                let rows = values.take().map(|values| sheet.rows(element, values));
+                rows.transpose()
             }
-            ("c", true) if values.contains_key(&at.0) => {
-                sheet.cells.insert(at, start_of_cell..end);
-            }
-            _ => {}
-        }
+            _ => Ok(None),
+        })?;
+        Ok(Some(worksheet.with_content(&content)))
+    })?;
+    match values {
+        Some(_) => Err("it has no place for cells".into()),
+        None => Ok(xml),
     }
-    Ok(sheet)
 }
 
-/// A row without a number comes right after the one before it.
-fn row_number(row: &Tag, before: i32) -> Option<i32> {
-    let number = match row.attribute("r") {
-        Some(number) => number.parse().ok()?,
-        None => before + 1,
-    };
-    Some(number).filter(|number| *number > before)
+/// The columns that each `<col>` is about, and their style.
+type ColumnStyles = Vec<(RangeInclusive<i32>, String)>;
+
+fn column_styles(cols: &Element) -> Result<ColumnStyles> {
+    let cols = elements(cols.content)?;
+    Ok(cols.iter().filter_map(column_style).collect())
 }
 
-/// A cell without a position comes right after the one before it.
-fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
-    let position = match cell.attribute("r") {
-        Some(name) => parse_reference_a1(&name).map(|r| (r.row, r.column))?,
-        None => (before.0, before.1 + 1),
-    };
-    Some(position).filter(|position| position.0 == before.0 && *position > before)
-}
-
-fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
+fn column_style(col: &Element) -> Option<(RangeInclusive<i32>, String)> {
     let number = |name| col.attribute(name)?.parse().ok();
     Some((number("min")?..=number("max")?, col.attribute("style")?))
 }
 
-impl Sheet<'_> {
-    fn new_row(&self, row: i32, values: RowValues) -> String {
-        let p = self.prefix;
-        let cells = values.into_iter();
-        let cells = cells.map(|(column, value)| self.new_cell((row, column), value, None));
-        let cells: String = cells.collect();
-        format!(r#"<{p}row r="{row}">{cells}</{p}row>"#)
+/// Writes rows into a sheet, or cells into a row. `number` gives the number of
+/// an element from the one before it, and `write` the XML for a value, from the
+/// element that is there or for a new one.
+fn write_into<T>(
+    parent: &Element,
+    name: &str,
+    values: BTreeMap<i32, T>,
+    number: impl Fn(&Element, i32) -> Result<i32>,
+    write: impl Fn(Option<&Element>, i32, T) -> Result<String>,
+) -> Result<String> {
+    let mut values = values.into_iter().peekable();
+    let mut at = 0;
+    let mut xml = replace_elements(parent.content, |element| {
+        if element.name() != name {
+            return Ok(None);
+        }
+        at = number(element, at)?;
+        let mut xml = String::new();
+        while let Some((number, value)) = values.next_if(|(number, _)| *number < at) {
+            xml += &write(None, number, value)?;
+        }
+        match values.next_if(|(number, _)| *number == at) {
+            Some((_, value)) => xml += &write(Some(element), at, value)?,
+            None => xml += element.xml,
+        }
+        Ok(Some(xml))
+    })?;
+    for (number, value) in values {
+        xml += &write(None, number, value)?;
+    }
+    Ok(xml)
+}
+
+/// A row without a number comes right after the one before it.
+fn row_number(row: &Element, before: i32) -> Result<i32> {
+    let number = match row.attribute("r") {
+        Some(number) => number.parse()?,
+        None => before + 1,
+    };
+    match number > before {
+        true => Ok(number),
+        false => Err("its rows aren't numbered in order".into()),
+    }
+}
+
+/// A cell without a name comes right after the one before it.
+fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
+    let (cell_row, column) = match cell.attribute("r") {
+        Some(name) => parse_reference_a1(&name).map_or((0, 0), |r| (r.row, r.column)),
+        None => (row, before + 1),
+    };
+    match cell_row == row && column > before {
+        true => Ok(column),
+        false => Err("its cells aren't numbered in order".into()),
+    }
+}
+
+#[derive(Default)]
+struct Sheet {
+    prefix: String,
+    column_styles: ColumnStyles,
+}
+
+impl Sheet {
+    fn rows(&self, sheet_data: &Element, values: Values) -> Result<String> {
+        let write = |row: Option<&Element>, number, values| self.row(row, number, values);
+        let rows = write_into(sheet_data, "row", values, row_number, write)?;
+        Ok(sheet_data.with_content(&rows))
     }
 
-    fn change_row(&self, edit: &mut Edit, row: i32, tag: &Tag, values: RowValues) -> Result<()> {
-        // `spans` is optional too, and new cells can be outside it.
-        edit.replace(&tag.range, &format!("<{}>", tag.without(&["spans"])));
+    fn row(&self, row: Option<&Element>, number: i32, values: RowValues) -> Result<String> {
+        let p = &self.prefix;
+        let Some(row) = row else {
+            let cells = values.into_iter();
+            let cells = cells.map(|(column, value)| self.new_cell((number, column), value, None));
+            let cells: String = cells.collect();
+            return Ok(format!(r#"<{p}row r="{number}">{cells}</{p}row>"#));
+        };
         // The style of a row only applies with `customFormat`.
-        let style = tag.attribute("s").filter(|_| tag.is_true("customFormat"));
-        for (column, value) in values {
-            let cell = (row, column);
-            match self.cells.get(&cell) {
-                Some(place) => {
-                    let new = self.changed_cell(cell, &edit.xml[place.clone()], value)?;
-                    edit.replace(place, &new);
-                }
-                None => {
-                    let new = self.new_cell(cell, value, style.as_ref());
-                    edit.insert(self.place_for_cell(cell, tag), &new);
-                }
-            }
-        }
-        if tag.is_empty {
-            edit.insert(tag.range.end, &format!("</{}row>", self.prefix));
-        }
-        Ok(())
-    }
-
-    fn place_for_row(&self, row: i32) -> usize {
-        let next = self.row_starts.range(row..).next();
-        next.map_or(self.end_of_rows, |(_, start)| *start)
-    }
-
-    /// Right after the cell before it, or at the start of the row.
-    fn place_for_cell(&self, cell: Position, row_tag: &Tag) -> usize {
-        let before = self.cells.range((cell.0, 0)..cell).next_back();
-        before.map_or(row_tag.range.end, |(_, place)| place.end)
-    }
-
-    fn column_style(&self, column: i32) -> Option<&String> {
-        let mut columns = self.column_styles.iter();
-        let found = columns.find(|(columns, _)| columns.contains(&column));
-        found.map(|(_, style)| style)
+        let style = row.attribute("s").filter(|_| row.is_true("customFormat"));
+        let column = |cell: &Element, before| column_number(cell, number, before);
+        let write = |cell: Option<&Element>, column, value: &Value| match cell {
+            Some(cell) => self.changed_cell(cell, (number, column), value),
+            None => Ok(self.new_cell((number, column), value, style.as_ref())),
+        };
+        let cells = write_into(row, "c", values, column, write)?;
+        // `spans` is optional too, and new cells can be outside it.
+        Ok(format!("<{}>{cells}</{p}row>", row.without(&["spans"])))
     }
 
     fn new_cell(&self, cell: Position, value: &Value, row_style: Option<&String>) -> String {
-        let style = row_style.or(self.column_style(cell.1));
+        let mut columns = self.column_styles.iter();
+        let column_style = columns.find(|(columns, _)| columns.contains(&cell.1));
+        let style = row_style.or(column_style.map(|(_, style)| style));
         let style = style.map_or(String::new(), |s| format!(r#" s="{s}""#));
         let tag = format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(cell));
         self.cell(&tag, value)
     }
 
-    fn changed_cell(&self, cell: Position, old: &str, value: &Value) -> Result<String> {
-        let mut tags = Tags::new(old);
-        let tag = tags.next().ok_or("it has a tag missing")??;
-        if tags.flatten().any(|tag| tag.name() == "f") {
-            return Err(format!("{} holds a formula", cell_name(cell)).into());
+    fn changed_cell(&self, cell: &Element, position: Position, value: &Value) -> Result<String> {
+        let content = elements(cell.content)?;
+        let has_formula = content.iter().any(|element| element.name() == "f");
+        match has_formula {
+            true => Err(format!("{} holds a formula", cell_name(position)).into()),
+            // `t` and `vm` are the type and the metadata of the old value.
+            false => Ok(self.cell(&cell.without(&["t", "vm"]), value)),
         }
-        // `t` and `vm` are the type and the metadata of the old value.
-        Ok(self.cell(&tag.without(&["t", "vm"]), value))
     }
 
     fn cell(&self, tag: &str, value: &Value) -> String {
-        let p = self.prefix;
+        let p = &self.prefix;
         let plain = |value: &str| format!("<{p}v>{value}</{p}v>");
         let (kind, content) = match value {
             Value::Blank => return format!("<{tag}/>"),
