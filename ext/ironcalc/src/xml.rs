@@ -6,16 +6,15 @@ use serde::de::DeserializeOwned;
 
 pub(crate) type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// The start and end tags in some XML, in order. `<a/>` counts as `<a></a>`.
+/// The start tags in some XML at any depth, in order.
 pub(crate) struct Tags<'a> {
     reader: Reader<&'a [u8]>,
     open_tags: usize,
 }
 
 pub(crate) struct Tag<'a> {
-    /// The name and the attributes. An end tag has only a name.
+    /// The name and the attributes.
     content: BytesStart<'a>,
-    pub(crate) is_end: bool,
 }
 
 impl<'a> Tags<'a> {
@@ -34,23 +33,21 @@ impl<'a> Iterator for Tags<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let (content, is_end) = match self.reader.read_event() {
+            match self.reader.read_event() {
                 Ok(Event::Eof) if self.open_tags > 0 => {
                     self.open_tags = 0;
                     let error = "a tag isn't closed".to_string();
                     return Some(Err(DeError::Custom(error)));
                 }
                 Ok(Event::Eof) => return None,
-                Ok(Event::Start(tag)) => (tag, false),
-                Ok(Event::End(tag)) => (BytesStart::new(tag.name().0.to_string()), true),
-                Ok(_) => continue,
+                Ok(Event::Start(content)) => {
+                    self.open_tags += 1;
+                    return Some(Ok(Tag { content }));
+                }
+                Ok(Event::End(_)) => self.open_tags -= 1,
+                Ok(_) => {}
                 Err(error) => return Some(Err(error.into())),
-            };
-            match is_end {
-                true => self.open_tags -= 1,
-                false => self.open_tags += 1,
             }
-            return Some(Ok(Tag { content, is_end }));
         }
     }
 }
