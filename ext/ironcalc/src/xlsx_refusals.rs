@@ -5,7 +5,7 @@ use xlsx::base::expressions::utils::parse_reference_a1;
 
 use crate::xlsx_package::{find_tags, read, read_tags, related_files, Archive};
 use crate::xlsx_sheet::{Position, Value};
-use crate::xml::{elements, Element, Result};
+use crate::xml::{children, elements, Element, Result};
 
 /// The most text a cell can hold, in UTF-16 code units.
 const MAX_TEXT: usize = 32_767;
@@ -29,16 +29,14 @@ impl Refusals {
             pivots: pivot_tables(archive, file)?,
             ..Default::default()
         };
-        for worksheet in elements(xml)? {
-            for element in elements(worksheet.content)? {
-                match element.name() {
-                    "sheetData" => refusals.arrays = arrays(element.content)?,
-                    "mergeCells" => refusals.merged = merged(element.content)?,
-                    "sheetProtection" if element.is_true("sheet") => {
-                        refusals.locked = Some(locked_styles(archive)?);
-                    }
-                    _ => {}
+        for element in children(xml)? {
+            match element.name() {
+                "sheetData" => refusals.arrays = arrays(element.content)?,
+                "mergeCells" => refusals.merged = merged(element.content)?,
+                "sheetProtection" if element.is_true("sheet") => {
+                    refusals.locked = Some(locked_styles(archive)?);
                 }
+                _ => {}
             }
         }
         Ok(refusals)
