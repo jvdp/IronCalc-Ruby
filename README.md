@@ -188,7 +188,7 @@ File.binwrite("out.xlsx", xlsx_bytes)
 
 To also read the workbook, or see what its formulas give with the new values, use
 `IronCalc::XlsxPatch`. It works like a `Model` that only changes values, and
-saves them into the original file:
+saves a copy of the original file with those in it:
 
 ```ruby
 patch = IronCalc::XlsxPatch.new(File.binread("in.xlsx"), "en", "UTC", "en")
