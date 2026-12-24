@@ -45,7 +45,7 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
 
 fn fill_in(archive: &mut Archive, file: &str, xml: &str, values: Values) -> Result<String> {
     let refusals = Refusals::new(archive, file, xml)?;
-    write_values(xml, values, &refusals)
+    write_values(xml, values, refusals)
 }
 
 /// Of two values for the same cell, the last one counts.

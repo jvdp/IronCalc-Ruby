@@ -44,7 +44,7 @@ pub(crate) type Position = (i32, i32);
 ///
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
-pub(crate) fn write_values(xml: &str, mut values: Values, refusals: &Refusals) -> Result<String> {
+pub(crate) fn write_values(xml: &str, mut values: Values, refusals: Refusals) -> Result<String> {
     let mut sheet = Sheet {
         column_styles: Vec::new(),
         refusals,
@@ -135,12 +135,12 @@ fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
     }
 }
 
-struct Sheet<'a> {
+struct Sheet {
     column_styles: ColumnStyles,
-    refusals: &'a Refusals,
+    refusals: Refusals,
 }
 
-impl Sheet<'_> {
+impl Sheet {
     fn rows(&self, sheet_data: &Element, values: Values) -> Result<String> {
         let p = sheet_data.prefix();
         let new_row = |number| Element::new(format!(r#"{p}row r="{number}""#));
