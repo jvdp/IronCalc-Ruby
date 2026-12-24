@@ -18,14 +18,9 @@ pub(crate) fn without_results(xml: &str) -> Result<String> {
         let tag = tag?;
         let Range { start, end } = tag.range;
         match (tag.name(), tag.is_end) {
-            ("row", false) => {
-                at = (
-                    row_number(&tag, at.0).ok_or("its rows aren't numbered in order")?,
-                    0,
-                );
-            }
+            ("row", false) => at = (row_number(&tag, at.0)?, 0),
             ("c", false) => {
-                at = cell_position(&tag, at).ok_or("its cells aren't numbered in order")?;
+                at = cell_position(&tag, at)?;
                 is_result = arrays.iter().any(|area| area.contains(at));
                 value = 0..0;
                 empty.clear();

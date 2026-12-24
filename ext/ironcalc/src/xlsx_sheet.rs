@@ -110,15 +110,14 @@ pub(crate) fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>>
             ("sheetData", false) => sheet.start_of_rows = Some(tag),
             ("sheetData", true) => sheet.end_of_rows = start,
             ("row", false) => {
-                let row = row_number(&tag, at.0).ok_or("its rows aren't numbered in order")?;
-                at = (row, 0);
-                sheet.row_starts.insert(row, start);
-                if values.contains_key(&row) {
-                    sheet.rows.insert(row, tag);
+                at = (row_number(&tag, at.0)?, 0);
+                sheet.row_starts.insert(at.0, start);
+                if values.contains_key(&at.0) {
+                    sheet.rows.insert(at.0, tag);
                 }
             }
             ("c", false) => {
-                at = cell_position(&tag, at).ok_or("its cells aren't numbered in order")?;
+                at = cell_position(&tag, at)?;
                 start_of_cell = start;
             }
             ("c", true) if values.contains_key(&at.0) => {
@@ -134,21 +133,23 @@ pub(crate) fn read_sheet<'a>(xml: &'a str, values: &Values) -> Result<Sheet<'a>>
 }
 
 /// A row without a number comes right after the one before it.
-pub(crate) fn row_number(row: &Tag, before: i32) -> Option<i32> {
+pub(crate) fn row_number(row: &Tag, before: i32) -> Result<i32> {
     let number = match row.attribute("r") {
-        Some(number) => number.parse().ok()?,
-        None => before + 1,
+        Some(number) => number.parse().ok(),
+        None => Some(before + 1),
     };
-    Some(number).filter(|number| *number > before)
+    let number = number.filter(|number| *number > before);
+    Ok(number.ok_or("its rows aren't numbered in order")?)
 }
 
 /// A cell without a position comes right after the one before it.
-pub(crate) fn cell_position(cell: &Tag, before: Position) -> Option<Position> {
+pub(crate) fn cell_position(cell: &Tag, before: Position) -> Result<Position> {
     let position = match cell.attribute("r") {
-        Some(name) => parse_position(&name)?,
-        None => (before.0, before.1 + 1),
+        Some(name) => parse_position(&name),
+        None => Some((before.0, before.1 + 1)),
     };
-    Some(position).filter(|position| position.0 == before.0 && *position > before)
+    let position = position.filter(|position| position.0 == before.0 && *position > before);
+    Ok(position.ok_or("its cells aren't numbered in order")?)
 }
 
 fn parse_position(name: &str) -> Option<Position> {
