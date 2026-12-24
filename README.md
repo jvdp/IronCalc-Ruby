@@ -172,7 +172,7 @@ spreadsheet application should open. The constructors take
 `(name_or_path, locale, tz, language_id)`, except that the bytes variants take
 the bytes first, and the icalc ones need only the language.
 
-To check an xlsx you don't trust before loading it, `inspect_xlsx(bytes)` lists
+To check an xlsx you don't trust before loading it, `inspect_xlsx(xlsx_bytes)` lists
 the files in it with their unpacked sizes, and its sheets: a small xlsx can
 unpack to more than fits in memory.
 

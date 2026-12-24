@@ -147,6 +147,12 @@ class InspectXlsxTest < Minitest::Test
     assert_unreadable "xl/workbook.xml: specified file not found in archive", XlsxBuilder.zip(XlsxBuilder.parts.except("xl/workbook.xml"))
   end
 
+  def test_a_workbook_that_is_cut_off
+    parts = XlsxBuilder.parts
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"][/.*<\/sheets>/m]
+    assert_unreadable "xl/workbook.xml: a tag isn't closed", XlsxBuilder.zip(parts)
+  end
+
   def test_a_byte_order_mark
     parts = XlsxBuilder.parts
     %w[xl/workbook.xml xl/_rels/workbook.xml.rels].each { parts[_1] = "\uFEFF#{parts[_1]}" }

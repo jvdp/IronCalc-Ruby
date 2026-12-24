@@ -167,12 +167,12 @@ module IronCalc
   #   @param name [String]
   #   @return [String]
 
-  # @!method inspect_xlsx(bytes)
+  # @!method inspect_xlsx(xlsx_bytes)
   #   @!scope class
   #   What an xlsx file holds, without loading it. Use it to check a file you
   #   don't trust: a small xlsx can unpack to more than fits in memory.
   #
-  #     IronCalc.inspect_xlsx(bytes)[:files].sum { _1[:size] }
+  #     IronCalc.inspect_xlsx(xlsx_bytes)[:files].sum { _1[:size] }
   #
   #   - +files+: the files inside the xlsx, which is a zip, as
   #     +{name:, size:, compressed_size:}+, in bytes. +size+ is unpacked.
@@ -181,7 +181,7 @@ module IronCalc
   #     files. A load can still fail when this is empty: the contents of the
   #     sheets aren't checked.
   #
-  #   @param bytes [String] binary xlsx bytes
+  #   @param xlsx_bytes [String] the content of the xlsx file
   #   @return [Hash] +{files:, sheets:, problems:}+
   #   @raise [IronCalc::Error] if the bytes aren't a readable zip
 
