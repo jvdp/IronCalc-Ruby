@@ -5,7 +5,7 @@ use serde::Deserialize;
 use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
+use crate::xlsx_package::{inspect, read, Archive, Sheet, WORKBOOK};
 use crate::xlsx_refusals;
 use crate::xlsx_results::without_results;
 use crate::xlsx_sheet::{read_sheet, write_values, Result, Value, Values};
@@ -58,14 +58,7 @@ fn changes(package: &[u8], cells: &[Cell]) -> Result<Changes> {
         changes.files.insert(sheet.file.clone(), xml);
     }
     if !changes.files.is_empty() {
-        for sheet in &inspection.sheets {
-            let xml = match changes.files.remove(&sheet.file) {
-                Some(xml) => xml,
-                None => read(&mut archive, &sheet.file)?,
-            };
-            let xml = without_results(&xml).map_err(|e| format!("{}: {e}", sheet.name))?;
-            changes.files.insert(sheet.file.clone(), xml);
-        }
+        leave_out_results(&mut archive, &inspection.sheets, &mut changes.files)?;
         let xml = read(&mut archive, WORKBOOK)?;
         let xml = recalculate_on_load(&xml)?;
         changes.files.insert(WORKBOOK.to_string(), xml);
@@ -94,6 +87,23 @@ fn fill_in(
     let sheet = read_sheet(xml, &values)?;
     let problems = xlsx_refusals::problems(archive, file, &sheet, &values)?;
     Ok((write_values(&sheet, values)?, problems))
+}
+
+/// Changes every sheet, not only those that get values.
+fn leave_out_results(
+    archive: &mut Archive,
+    sheets: &[Sheet],
+    changed: &mut HashMap<String, String>,
+) -> Result<()> {
+    for Sheet { name, file } in sheets {
+        let xml = match changed.remove(file) {
+            Some(xml) => xml,
+            None => read(archive, file)?,
+        };
+        let xml = without_results(&xml).map_err(|e| format!("{name}: {e}"))?;
+        changed.insert(file.clone(), xml);
+    }
+    Ok(())
 }
 
 /// Of two values for the same cell, the last one counts.
