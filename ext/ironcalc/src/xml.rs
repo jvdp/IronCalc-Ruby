@@ -140,11 +140,12 @@ impl Element<'_> {
     /// An empty element that isn't in the XML yet, from its name and attributes.
     pub(crate) fn new(tag: String) -> Element<'static> {
         let name_length = tag.find(' ').unwrap_or(tag.len());
-        Element {
-            tag: BytesStart::from_content(tag, name_length),
-            xml: "",
-            content: "",
-        }
+        Element::from_tag(BytesStart::from_content(tag, name_length), "")
+    }
+
+    pub(crate) fn from_tag<'a>(tag: BytesStart<'a>, content: &'a str) -> Element<'a> {
+        let xml = "";
+        Element { tag, xml, content }
     }
 
     fn full_name(&self) -> &str {

@@ -3,10 +3,12 @@ use std::mem::take;
 use std::ops::RangeInclusive;
 
 use quick_xml::escape::partial_escape;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::Reader;
 use serde::Deserialize;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use crate::xml::{elements, replace_children, replace_elements, Element, Result};
+use crate::xml::{elements, replace_children, Element, Result};
 
 #[derive(Deserialize)]
 #[serde(
@@ -20,10 +22,15 @@ pub(crate) enum Value {
     Text(String),
 }
 
-/// The values by row and column.
-pub(crate) type Values<'a> = BTreeMap<i32, RowValues<'a>>;
-type RowValues<'a> = BTreeMap<i32, &'a Value>;
-type Position = (i32, i32);
+/// A row and a column. The start and the end of a row count as its first and
+/// last column, so that everything in a sheet has a place in one order.
+pub(crate) type Position = (i32, i32);
+pub(crate) const ROW_START: i32 = 0;
+pub(crate) const ROW_END: i32 = i32::MAX;
+
+/// What to write, in the order of a sheet. The start and the end of a row have
+/// no value.
+pub(crate) type Values<'a> = BTreeMap<Position, Option<&'a Value>>;
 
 /// The XML of a sheet with these values in it. A sheet looks like this:
 ///
@@ -51,7 +58,11 @@ pub(crate) fn write_values(xml: &str, mut values: Values) -> Result<String> {
             sheet.column_styles = column_styles(element)?;
             Ok(None)
         }
-        "sheetData" => Ok(Some(sheet.rows(element, take(&mut values))?)),
+        "sheetData" => {
+            sheet.prefix = element.prefix().to_string();
+            let rows = sheet.merge(element.content, take(&mut values))?;
+            Ok(Some(element.with_content(&rows)))
+        }
         _ => Ok(None),
     })?;
     match values.is_empty() {
@@ -73,37 +84,68 @@ fn column_style(col: &Element) -> Option<(RangeInclusive<i32>, String)> {
     Some((number("min")?..=number("max")?, col.attribute("style")?))
 }
 
-/// Writes rows into a sheet, or cells into a row. `number` gives the number of
-/// an element from the one before it, and `write` the XML for a value, from the
-/// element that is there or for a new one.
-fn write_into<T>(
-    parent: &Element,
-    name: &str,
-    values: BTreeMap<i32, T>,
-    number: impl Fn(&Element, i32) -> Result<i32>,
-    write: impl Fn(Option<&Element>, i32, T) -> Result<String>,
-) -> Result<String> {
-    let mut values = values.into_iter().peekable();
-    let mut at = 0;
-    let mut xml = replace_elements(parent.content, |element| {
-        if element.name() != name {
+/// A piece of the rows of a sheet: the start or the end of a row, a cell, or
+/// what is between them, which has the place of the piece before it.
+struct Piece<'a> {
+    at: Position,
+    xml: &'a str,
+    element: Option<Element<'a>>,
+}
+
+struct Pieces<'a> {
+    xml: &'a str,
+    reader: Reader<&'a [u8]>,
+    at: Position,
+}
+
+impl<'a> Pieces<'a> {
+    fn new(xml: &'a str) -> Self {
+        let mut reader = Reader::from_str(xml);
+        reader.config_mut().expand_empty_elements = true;
+        let at = (0, ROW_START);
+        Pieces { xml, reader, at }
+    }
+
+    fn read(&mut self) -> Result<Option<Piece<'a>>> {
+        let start = self.reader.buffer_position() as usize;
+        let element = match self.reader.read_event()? {
+            Event::Eof => return Ok(None),
+            Event::Start(tag) => self.read_element(tag)?,
+            Event::End(_) => {
+                self.at.1 = ROW_END;
+                None
+            }
+            _ => None,
+        };
+        let xml = &self.xml[start..self.reader.buffer_position() as usize];
+        let at = self.at;
+        Ok(Some(Piece { at, xml, element }))
+    }
+
+    /// The start of a row, or a whole cell.
+    fn read_element(&mut self, tag: BytesStart<'a>) -> Result<Option<Element<'a>>> {
+        if tag.local_name().into_inner() == "row" {
+            let row = Element::from_tag(tag, "");
+            self.at = (row_number(&row, self.at.0)?, ROW_START);
+            return Ok(Some(row));
+        }
+        let content = self.reader.read_to_end(tag.name())?;
+        let content = &self.xml[content.start as usize..content.end as usize];
+        let cell = Element::from_tag(tag, content);
+        if cell.name() != "c" {
             return Ok(None);
         }
-        at = number(element, at)?;
-        let mut xml = String::new();
-        while let Some((number, value)) = values.next_if(|(number, _)| *number < at) {
-            xml += &write(None, number, value)?;
-        }
-        match values.next_if(|(number, _)| *number == at) {
-            Some((_, value)) => xml += &write(Some(element), at, value)?,
-            None => xml += element.xml,
-        }
-        Ok(Some(xml))
-    })?;
-    for (number, value) in values {
-        xml += &write(None, number, value)?;
+        self.at.1 = column_number(&cell, self.at.0, self.at.1)?;
+        Ok(Some(cell))
     }
-    Ok(xml)
+}
+
+impl<'a> Iterator for Pieces<'a> {
+    type Item = Result<Piece<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.read().transpose()
+    }
 }
 
 /// A row without a number comes right after the one before it.
@@ -132,44 +174,66 @@ fn column_number(cell: &Element, row: i32, before: i32) -> Result<i32> {
 
 #[derive(Default)]
 struct Sheet {
+    prefix: String,
     column_styles: ColumnStyles,
+    /// The style of the row that is being written, if it has one.
+    row_style: Option<String>,
 }
 
 impl Sheet {
-    fn rows(&self, sheet_data: &Element, values: Values) -> Result<String> {
-        let p = sheet_data.prefix();
-        let new_row = |number| Element::new(format!(r#"{p}row r="{number}""#));
-        let write = |row: Option<&Element>, number: i32, values| match row {
-            Some(row) => self.row(row, number, values),
-            None => self.row(&new_row(number), number, values),
-        };
-        let rows = write_into(sheet_data, "row", values, row_number, write)?;
-        Ok(sheet_data.with_content(&rows))
-    }
-
-    fn row(&self, row: &Element, number: i32, values: RowValues) -> Result<String> {
-        let column = |cell: &Element, before| column_number(cell, number, before);
-        let write = |cell: Option<&Element>, column, value: &Value| {
-            let at = (number, column);
-            match cell {
-                Some(cell) => fill_in_cell(cell, at, value),
-                None => fill_in_cell(&self.new_cell(row, at), at, value),
+    /// Merges the pieces there are with what to write, both in the order of the
+    /// sheet. A piece with the same place as something to write is changed.
+    fn merge(&mut self, rows: &str, values: Values) -> Result<String> {
+        let mut values = values.into_iter().peekable();
+        let mut out = String::with_capacity(rows.len());
+        for piece in Pieces::new(rows) {
+            let piece = piece?;
+            while let Some((at, value)) = values.next_if(|(at, _)| *at < piece.at) {
+                out += &self.write(None, at, value)?;
             }
-        };
-        let cells = write_into(row, "c", values, column, write)?;
-        // `spans` is optional too, and new cells can be outside it.
-        let tag = row.without(&["spans"]);
-        Ok(format!("<{tag}>{cells}</{}row>", row.prefix()))
+            match values.next_if(|(at, _)| *at == piece.at) {
+                Some((at, value)) => out += &self.write(piece.element, at, value)?,
+                None => out += piece.xml,
+            }
+        }
+        for (at, value) in values {
+            out += &self.write(None, at, value)?;
+        }
+        Ok(out)
     }
 
-    fn new_cell(&self, row: &Element, at: Position) -> Element<'static> {
-        // The style of a row only applies with `customFormat`.
-        let row_style = row.attribute("s").filter(|_| row.is_true("customFormat"));
+    /// The XML for a row start, a row end or a cell, from the one there is.
+    fn write(
+        &mut self,
+        old: Option<Element>,
+        at: Position,
+        value: Option<&Value>,
+    ) -> Result<String> {
+        let p = &self.prefix;
+        match (at, value) {
+            (_, Some(value)) => {
+                let cell = old.unwrap_or_else(|| self.new_cell(at));
+                fill_in_cell(&cell, at, value)
+            }
+            ((_, ROW_END), None) => Ok(format!("</{p}row>")),
+            ((number, _), None) => {
+                let row = old.unwrap_or_else(|| Element::new(format!(r#"{p}row r="{number}""#)));
+                // The style of a row only applies with `customFormat`.
+                let style = row.attribute("s").filter(|_| row.is_true("customFormat"));
+                self.row_style = style;
+                // `spans` is optional too, and new cells can be outside it.
+                Ok(format!("<{}>", row.without(&["spans"])))
+            }
+        }
+    }
+
+    fn new_cell(&self, at: Position) -> Element<'static> {
         let mut columns = self.column_styles.iter();
         let column_style = columns.find(|(columns, _)| columns.contains(&at.1));
-        let style = row_style.or(column_style.map(|(_, style)| style.clone()));
+        let column_style = column_style.map(|(_, style)| style);
+        let style = self.row_style.as_ref().or(column_style);
         let style = style.map_or(String::new(), |style| format!(r#" s="{style}""#));
-        Element::new(format!(r#"{}c r="{}"{style}"#, row.prefix(), cell_name(at)))
+        Element::new(format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(at)))
     }
 }
 
