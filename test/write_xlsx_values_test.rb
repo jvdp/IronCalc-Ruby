@@ -201,8 +201,7 @@ class WriteXlsxValuesTest < Minitest::Test
 
   def test_refuses_a_sheet_that_is_cut_off
     bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData></worksheet>", "") }
-    error = assert_raises(IronCalc::Error) { write(bytes, [TOTAL, 2, 1, 1]) }
-    assert_match(/\ATotal: .*start tag not closed/, error.message)
+    assert_refuses "Total: a tag isn't closed", bytes, [TOTAL, 2, 1, 1]
   end
 
   def test_many_duplicate_attributes_take_no_time

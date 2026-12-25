@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use zip::result::ZipResult;
 use zip::ZipArchive;
 
-use crate::xml::Tags;
+use crate::xml::Pieces;
 
 pub(crate) const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
@@ -110,10 +110,11 @@ fn read_tags<T: DeserializeOwned>(
 /// The tags with this name at any depth, as the engine finds them.
 fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
     let mut found = Vec::new();
-    for tag in Tags::new(xml) {
-        let tag = tag?;
-        if tag.local_name() == name {
-            found.push(tag.attributes()?);
+    for piece in Pieces::new(xml) {
+        if let Some(tag) = piece?.tag {
+            if tag.local_name() == name && !tag.is_end {
+                found.push(tag.attributes()?);
+            }
         }
     }
     Ok(found)

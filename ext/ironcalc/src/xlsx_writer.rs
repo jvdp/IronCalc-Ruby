@@ -7,7 +7,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_sheet::{write_values, Value, Values, ROW_END, ROW_START};
-use crate::xml::{elements, replace_elements, Result};
+use crate::xml::{Pieces, Result};
 
 #[derive(Deserialize)]
 pub(crate) struct Cell {
@@ -99,21 +99,35 @@ const BEFORE_CALC_PR: [&str; 4] = [
 
 /// The XML of the workbook with the setting that makes Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
-    replace_elements(xml, |workbook| {
-        let content = elements(workbook.content)?;
-        let calc_pr = content.iter().find(|element| element.name() == "calcPr");
-        let tag = match calc_pr {
-            Some(calc_pr) => calc_pr.without(&["fullCalcOnLoad"]),
-            None => format!("{}calcPr", workbook.prefix()),
-        };
-        let calc_pr = format!(r#"<{tag} fullCalcOnLoad="1"/>"#);
-        let names = content.iter().map(|element| element.name());
-        let before = names.filter(|name| BEFORE_CALC_PR.contains(name)).last();
-        let content = replace_elements(workbook.content, |element| match element.name() {
-            "calcPr" => Ok(Some(String::new())),
-            name if Some(name) == before => Ok(Some(format!("{}{calc_pr}", element.xml))),
-            _ => Ok(None),
-        })?;
-        Ok(Some(workbook.with_content(&content)))
-    })
+    let mut at = 0;
+    let mut place = 0..0;
+    let mut calc_pr = None;
+    let mut prefix = None;
+    for piece in Pieces::new(xml) {
+        let piece = piece?;
+        let start = at;
+        at += piece.xml.len();
+        let Some(tag) = piece.tag else { continue };
+        let prefix = prefix.get_or_insert_with(|| tag.prefix().to_string());
+        // An extension can have tags with these names, but with another prefix.
+        if tag.prefix() != prefix {
+            continue;
+        }
+        match (tag.local_name(), tag.is_end) {
+            ("calcPr", false) => {
+                place = start..at;
+                calc_pr = Some(tag.without(&["fullCalcOnLoad"]));
+            }
+            ("calcPr", true) => place.end = at,
+            (name, true) if calc_pr.is_none() && BEFORE_CALC_PR.contains(&name) => place = at..at,
+            _ => {}
+        }
+    }
+    let tag = calc_pr.unwrap_or(prefix.unwrap_or_default() + "calcPr");
+    let calc_pr = format!(r#"<{tag} fullCalcOnLoad="1"/>"#);
+    Ok(format!(
+        "{}{calc_pr}{}",
+        &xml[..place.start],
+        &xml[place.end..]
+    ))
 }

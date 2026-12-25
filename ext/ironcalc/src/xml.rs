@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 
 use quick_xml::events::{BytesStart, Event};
@@ -6,56 +7,110 @@ use serde::de::DeserializeOwned;
 
 pub(crate) type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// The start tags in some XML at any depth, in order.
-pub(crate) struct Tags<'a> {
+/// Some XML in pieces, in order: each tag, and what is between two tags.
+pub(crate) struct Pieces<'a> {
+    xml: &'a str,
     reader: Reader<&'a [u8]>,
     open_tags: usize,
 }
 
-pub(crate) struct Tag<'a> {
-    /// The name and the attributes.
-    content: BytesStart<'a>,
+pub(crate) struct Piece<'a> {
+    /// The piece as it is in the XML. `<a/>` comes with the start tag, and is
+    /// followed by an empty end tag.
+    pub(crate) xml: &'a str,
+    pub(crate) tag: Option<Tag<'a>>,
 }
 
-impl<'a> Tags<'a> {
+pub(crate) struct Tag<'a> {
+    /// The name and the attributes. An end tag has only a name.
+    content: BytesStart<'a>,
+    pub(crate) is_end: bool,
+}
+
+impl<'a> Pieces<'a> {
     pub(crate) fn new(xml: &'a str) -> Self {
         let mut reader = Reader::from_str(xml);
         reader.config_mut().expand_empty_elements = true;
-        Tags {
+        Pieces {
+            xml,
             reader,
             open_tags: 0,
         }
     }
+
+    fn offset(&self) -> usize {
+        self.reader.buffer_position() as usize
+    }
+
+    /// Reads on until the end of the element that starts with this piece. Gives
+    /// all of its XML, and what is between its tags.
+    pub(crate) fn whole(&mut self, piece: &Piece) -> Result<(Cow<'a, str>, &'a str)> {
+        let start = self.offset() - piece.xml.len();
+        let tag = piece.tag.as_ref().ok_or("it isn't a tag")?;
+        let content = self.reader.read_to_end(tag.content.name())?;
+        self.open_tags -= 1;
+        let whole = &self.xml[start..self.offset()];
+        Ok((
+            whole.into(),
+            &self.xml[content.start as usize..content.end as usize],
+        ))
+    }
 }
 
-impl<'a> Iterator for Tags<'a> {
-    type Item = Result<Tag<'a>, DeError>;
+impl<'a> Iterator for Pieces<'a> {
+    type Item = Result<Piece<'a>, DeError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            match self.reader.read_event() {
-                Ok(Event::Eof) if self.open_tags > 0 => {
-                    self.open_tags = 0;
-                    let error = "a tag isn't closed".to_string();
-                    return Some(Err(DeError::Custom(error)));
-                }
-                Ok(Event::Eof) => return None,
-                Ok(Event::Start(content)) => {
-                    self.open_tags += 1;
-                    return Some(Ok(Tag { content }));
-                }
-                Ok(Event::End(_)) => self.open_tags -= 1,
-                Ok(_) => {}
-                Err(error) => return Some(Err(error.into())),
+        let start = self.offset();
+        let tag = match self.reader.read_event() {
+            Ok(Event::Eof) if self.open_tags > 0 => {
+                self.open_tags = 0;
+                let error = "a tag isn't closed".to_string();
+                return Some(Err(DeError::Custom(error)));
             }
-        }
+            Ok(Event::Eof) => return None,
+            Ok(Event::Start(content)) => {
+                self.open_tags += 1;
+                let is_end = false;
+                Some(Tag { content, is_end })
+            }
+            Ok(Event::End(tag)) => {
+                self.open_tags -= 1;
+                let content = BytesStart::new(tag.name().0.to_string());
+                let is_end = true;
+                Some(Tag { content, is_end })
+            }
+            Ok(_) => None,
+            Err(error) => return Some(Err(error.into())),
+        };
+        let xml = &self.xml[start..self.offset()];
+        Some(Ok(Piece { xml, tag }))
     }
 }
 
 impl Tag<'_> {
+    /// A start tag that isn't in the XML yet, from its name and attributes.
+    pub(crate) fn new(content: String) -> Tag<'static> {
+        let name_length = content.find(' ').unwrap_or(content.len());
+        let content = BytesStart::from_content(content, name_length);
+        let is_end = false;
+        Tag { content, is_end }
+    }
+
+    pub(crate) fn full_name(&self) -> &str {
+        self.content.name().0
+    }
+
     /// The name without its prefix, such as `sheet` for `<x:sheet>`.
     pub(crate) fn local_name(&self) -> &str {
         self.content.local_name().into_inner()
+    }
+
+    /// The prefix with its colon. Some programs write one before every tag, such
+    /// as `<x:row>`.
+    pub(crate) fn prefix(&self) -> &str {
+        let prefix = self.full_name().strip_suffix(self.local_name());
+        prefix.unwrap_or_default()
     }
 
     /// The attributes as a struct. Its fields have the names without their
@@ -64,108 +119,9 @@ impl Tag<'_> {
         let attributes = self.content.attributes();
         T::deserialize(attributes.into_map_access(XmlVersion::Implicit1_0, ""))
     }
-}
-
-/// An element with everything in it, such as `<row r="1"><c r="A1"/></row>`.
-pub(crate) struct Element<'a> {
-    tag: BytesStart<'a>,
-    /// All of it, as it is in the XML.
-    pub(crate) xml: &'a str,
-    /// What is between its start and end tag.
-    pub(crate) content: &'a str,
-}
-
-/// The outer elements in some XML, not those inside them.
-pub(crate) fn elements(xml: &str) -> Result<Vec<Element<'_>>> {
-    let mut found = Vec::new();
-    let mut reader = Reader::from_str(xml);
-    while let Some((_, element)) = next_piece(xml, &mut reader)? {
-        found.extend(element);
-    }
-    Ok(found)
-}
-
-/// The XML in which each outer element is replaced by what `change` gives for
-/// it, if that is something.
-pub(crate) fn replace_elements(
-    xml: &str,
-    mut change: impl FnMut(&Element) -> Result<Option<String>>,
-) -> Result<String> {
-    let mut out = String::with_capacity(xml.len());
-    let mut reader = Reader::from_str(xml);
-    while let Some((piece, element)) = next_piece(xml, &mut reader)? {
-        let new = element.map_or(Ok(None), |element| change(&element))?;
-        out += new.as_deref().unwrap_or(piece);
-    }
-    Ok(out)
-}
-
-/// As `replace_elements`, for the elements directly inside the root, such as
-/// `<sheetData>` in a sheet.
-pub(crate) fn replace_children(
-    xml: &str,
-    mut change: impl FnMut(&Element) -> Result<Option<String>>,
-) -> Result<String> {
-    replace_elements(xml, |root| {
-        let content = replace_elements(root.content, &mut change)?;
-        Ok(Some(root.with_content(&content)))
-    })
-}
-
-type Piece<'a> = (&'a str, Option<Element<'a>>);
-
-/// The next element, or what is between two, such as a line break.
-fn next_piece<'a>(xml: &'a str, reader: &mut Reader<&'a [u8]>) -> Result<Option<Piece<'a>>> {
-    let start = reader.buffer_position() as usize;
-    let (tag, content) = match reader.read_event()? {
-        Event::Eof => return Ok(None),
-        Event::Start(tag) => {
-            let content = reader.read_to_end(tag.name())?;
-            (Some(tag), content.start as usize..content.end as usize)
-        }
-        Event::Empty(tag) => (Some(tag), 0..0),
-        _ => (None, 0..0),
-    };
-    let piece = &xml[start..reader.buffer_position() as usize];
-    let content = &xml[content];
-    let element = tag.map(|tag| Element {
-        tag,
-        xml: piece,
-        content,
-    });
-    Ok(Some((piece, element)))
-}
-
-impl Element<'_> {
-    /// An empty element that isn't in the XML yet, from its name and attributes.
-    pub(crate) fn new(tag: String) -> Element<'static> {
-        let name_length = tag.find(' ').unwrap_or(tag.len());
-        Element::from_tag(BytesStart::from_content(tag, name_length), "")
-    }
-
-    pub(crate) fn from_tag<'a>(tag: BytesStart<'a>, content: &'a str) -> Element<'a> {
-        let xml = "";
-        Element { tag, xml, content }
-    }
-
-    fn full_name(&self) -> &str {
-        self.tag.name().0
-    }
-
-    /// The name without its prefix, such as `row` for `<x:row>`.
-    pub(crate) fn name(&self) -> &str {
-        self.tag.local_name().into_inner()
-    }
-
-    /// The prefix with its colon. Some programs write one before every tag, such
-    /// as `<x:row>`.
-    pub(crate) fn prefix(&self) -> &str {
-        let prefix = self.full_name().strip_suffix(self.name());
-        prefix.unwrap_or_default()
-    }
 
     pub(crate) fn attribute(&self, name: &str) -> Option<String> {
-        let attribute = self.tag.try_get_attribute(name).ok()??;
+        let attribute = self.content.try_get_attribute(name).ok()??;
         Some(attribute.value.into_owned())
     }
 
@@ -177,14 +133,10 @@ impl Element<'_> {
     /// The name and the attributes, without some of these.
     pub(crate) fn without(&self, dropped: &[&str]) -> String {
         // Checking for duplicates takes very long on a tag with many of them.
-        let mut attributes = self.tag.attributes();
+        let mut attributes = self.content.attributes();
         let kept = attributes.with_checks(false).flatten();
         let kept = kept.filter(|a| !dropped.contains(&a.key.0));
         let kept = kept.map(|a| format!(r#" {}="{}""#, a.key.0, a.value.replace('"', "&quot;")));
         self.full_name().to_string() + &kept.collect::<String>()
-    }
-
-    pub(crate) fn with_content(&self, content: &str) -> String {
-        format!("<{}>{content}</{}>", &*self.tag, self.full_name())
     }
 }
