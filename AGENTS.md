@@ -105,7 +105,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `xlsx_package.rs` — `inspect_xlsx`: the files and sheets in an xlsx, read without the engine.
   - `xlsx_writer.rs` — `write_xlsx_values`: copies the xlsx with the changed sheets in it.
   - `xlsx_sheet.rs` — writes values into the XML of one sheet.
-  - `xml.rs` — going through the tags of some XML and replacing pieces of it.
+  - `xml.rs` — reads XML piece by piece: its tags, and what is between them.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.
