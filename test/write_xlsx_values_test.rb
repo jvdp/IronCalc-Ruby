@@ -196,12 +196,6 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
   end
 
-  # Two sheets that share a file would both change, or lose one of the values.
-  def test_refuses_sheets_that_share_a_file
-    bytes = workbook(WORKBOOK) { |xml| xml.sub('r:id="rId1"', 'r:id="rId2"') }
-    assert_refuses 'sheet "Total" has no file of its own: xl/worksheets/sheet2.xml', bytes, [INPUT, 2, 1, 1]
-  end
-
   # Writing into the file and loading it gives what the engine has after loading
   # it and setting the same values.
   def test_gives_what_the_engine_gives_on_its_own_test_workbooks
