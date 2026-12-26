@@ -185,6 +185,9 @@ class WriteXlsxValuesTest < Minitest::Test
     }.each do |problem, change|
       assert_refuses problem, workbook(SHEET2) { |xml| xml.sub(*change) }, [TOTAL, 2, 1, 1]
     end
+    # `ROW_END` in xlsx_sheet.rs is this number too.
+    last_row = workbook(SHEET2) { |xml| xml.sub("</sheetData>", '<row r="2147483647"/></sheetData>') }
+    assert_refuses "Total: its rows aren't numbered in order", last_row, [TOTAL, 9, 1, 1]
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { write("no zip", [0, 1, 1, 1]) }.message)
   end
 

@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 
 use quick_xml::escape::partial_escape;
 use serde::Deserialize;
-use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
+use xlsx::base::expressions::utils::{is_valid_row, number_to_column, parse_reference_a1};
 
 use crate::xml::{Piece, Pieces, Result, Tag};
 
@@ -221,7 +221,7 @@ fn row_number(row: &Tag, before: i32) -> Result<i32> {
         Some(number) => number.parse().unwrap_or(0),
         None => before + 1,
     };
-    match number > before {
+    match number > before && is_valid_row(number) {
         true => Ok(number),
         false => Err("its rows aren't numbered in order".into()),
     }
