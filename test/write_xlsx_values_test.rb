@@ -137,10 +137,10 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_includes content(out, WORKBOOK), "</definedNames><calcPr fullCalcOnLoad=\"1\"/>#{extension}</workbook>"
   end
 
-  # As some .NET libraries write it.
+  # As ClosedXML writes it, also with a byte order mark.
   def test_a_workbook_with_prefixed_tags
     bytes = workbook(WORKBOOK, SHEET1, SHEET2) do |xml|
-      xml.gsub(%r{<(/?)([a-zA-Z])}, '<\1x:\2').sub("xmlns=", "xmlns:x=")
+      "\uFEFF" + xml.gsub(%r{<(/?)([a-zA-Z])}, '<\1x:\2').sub("xmlns=", "xmlns:x=")
     end
     out = write(bytes, [TOTAL, 2, 1, "a"], [TOTAL, 8, 1, 7])
     assert_includes content(out, SHEET2), '<x:row r="8"><x:c r="A8"><x:v>7</x:v></x:c></x:row></x:sheetData>'
@@ -160,11 +160,6 @@ class WriteXlsxValuesTest < Minitest::Test
     anchor = '<controls><control name="a" shapeId="1"><anchor><from><xdr:col xmlns:xdr="d">1</xdr:col><xdr:row xmlns:xdr="d">1</xdr:row></from></anchor></control></controls>'
     bytes = workbook(SHEET2) { |xml| xml.sub("</worksheet>", "#{anchor}</worksheet>") }
     assert_includes content(write(bytes, [TOTAL, 8, 1, 7]), SHEET2), "<v>7</v></c></row></sheetData>#{anchor}</worksheet>"
-  end
-
-  def test_a_byte_order_mark
-    bytes = workbook(WORKBOOK, SHEET2) { |xml| "\uFEFF#{xml}" }
-    assert_equal 7.0, load(write(bytes, [TOTAL, 2, 1, 7])).get_cell_value_by_index(TOTAL, 2, 1)
   end
 
   def test_refuses_a_formula_cell
