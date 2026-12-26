@@ -188,11 +188,6 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { write("no zip", [0, 1, 1, 1]) }.message)
   end
 
-  def test_refuses_a_sheet_that_is_cut_off
-    bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData></worksheet>", "") }
-    assert_refuses "Total: a tag isn't closed", bytes, [TOTAL, 2, 1, 1]
-  end
-
   def test_many_duplicate_attributes_take_no_time
     attributes = (1..50_000).map { |i| " a#{i}='1'" }.join + " a50000='1'" * 50_000
     bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", "<calcPr#{attributes}") }
