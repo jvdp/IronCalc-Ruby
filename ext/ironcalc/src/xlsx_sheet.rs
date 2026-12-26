@@ -223,7 +223,7 @@ fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
 /// A row without a number comes right after the one before it.
 fn row_number(row: &Tag, before: i32) -> Result<i32> {
     let number = match row.attribute("r") {
-        Some(number) => number.parse()?,
+        Some(number) => number.parse().unwrap_or(0),
         None => before + 1,
     };
     match number > before {

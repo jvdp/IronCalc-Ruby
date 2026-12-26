@@ -200,13 +200,21 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { write("no zip", [0, 1, 1, 1]) }.message)
   end
 
+  def test_refuses_a_row_without_a_real_number
+    ["x", "0", "99999999999"].each do |number|
+      bytes = workbook(SHEET2) { |xml| xml.sub('<row r="2"', %(<row r="#{number}")) }
+      assert_refuses "Total: its rows aren't numbered in order", bytes, [TOTAL, 8, 1, 1]
+    end
+  end
+
   def test_refuses_a_sheet_that_is_cut_off
     bytes = workbook(SHEET2) { |xml| xml.sub("</sheetData></worksheet>", "") }
     assert_refuses "Total: a tag isn't closed", bytes, [TOTAL, 2, 1, 1]
   end
 
   def test_many_duplicate_attributes_take_no_time
-    bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", "<calcPr#{' a="1"' * 50_000}") }
+    attributes = (1..50_000).map { |i| " a#{i}='1'" }.join + " a50000='1'" * 50_000
+    bytes = workbook(WORKBOOK) { |xml| xml.sub("<calcPr", "<calcPr#{attributes}") }
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     write(bytes, [INPUT, 3, 2, 1])
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
