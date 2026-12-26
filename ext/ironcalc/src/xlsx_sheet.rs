@@ -25,7 +25,8 @@ pub(crate) enum Value {
 type Position = (i32, i32);
 const ROW_START: i32 = 0;
 const ROW_END: i32 = i32::MAX;
-/// Where the rows of a sheet end.
+/// Where the rows of a sheet start and end.
+const START: Position = (0, 1);
 const END: Position = (i32::MAX, ROW_END);
 
 /// The values to write, by row and column.
@@ -70,13 +71,14 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     }
 }
 
-/// The values, with the start and the end of their rows, which have no value.
+/// The values, with what has to be opened and closed around them: their rows,
+/// and all rows together. That has no value.
 fn with_rows(values: Values<'_>) -> BTreeMap<Position, Option<&Value>> {
     let mut all = BTreeMap::new();
     for ((row, column), value) in values {
-        all.insert((row, ROW_START), None);
+        let around = [START, (row, ROW_START), (row, ROW_END), END];
+        all.extend(around.map(|at| (at, None)));
         all.insert((row, column), Some(value));
-        all.insert((row, ROW_END), None);
     }
     all
 }
@@ -103,7 +105,7 @@ impl<'a> Sheet<'a> {
     fn new(xml: &'a str) -> Self {
         Sheet {
             pieces: Pieces::new(xml),
-            at: (0, ROW_START),
+            at: (0, 0),
             prefix: String::new(),
             column_styles: Vec::new(),
             row_style: None,
@@ -122,13 +124,10 @@ impl<'a> Sheet<'a> {
                 ("dimension", _) => xml = "".into(),
                 ("col", false) => self.column_styles.extend(column_style(tag)),
                 ("sheetData", false) => {
+                    self.at = START;
                     self.prefix = tag.prefix().to_string();
-                    xml = format!("<{}>", tag.without(&[])).into();
                 }
-                ("sheetData", true) => {
-                    self.at = END;
-                    xml = format!("</{}>", tag.full_name()).into();
-                }
+                ("sheetData", true) => self.at = END,
                 ("row", false) => self.at = (row_number(tag, self.at.0)?, ROW_START),
                 ("row", true) => self.at.1 = ROW_END,
                 ("c", false) => {
@@ -142,28 +141,36 @@ impl<'a> Sheet<'a> {
         Ok(Some(Piece { xml, tag, content }))
     }
 
-    /// The XML for a row start, a row end or a cell, from the one there is.
+    /// The XML for a start tag, an end tag or a cell, from the one there is.
     fn write(&mut self, old: Option<Piece>, at: Position, value: Option<&Value>) -> Result<String> {
-        let p = &self.prefix;
         let content = old.as_ref().map_or("", |old| old.content);
         let tag = old.and_then(|old| old.tag);
-        match (at, value) {
-            (_, Some(value)) => {
-                let cell = tag.unwrap_or_else(|| self.new_cell(at));
-                match has_formula(content)? {
-                    true => Err(format!("{} holds a formula", cell_name(at)).into()),
-                    false => Ok(with_value(&cell, value)),
-                }
+        let tag = tag.unwrap_or_else(|| self.new_tag(at));
+        match value {
+            Some(_) if has_formula(content)? => {
+                Err(format!("{} holds a formula", cell_name(at)).into())
             }
-            ((_, ROW_END), None) => Ok(format!("</{p}row>")),
-            ((number, _), None) => {
-                let row = tag.unwrap_or_else(|| Tag::new(format!(r#"{p}row r="{number}""#)));
-                // The style of a row only applies with `customFormat`.
-                let style = row.attribute("s").filter(|_| row.is_true("customFormat"));
-                self.row_style = style;
-                // `spans` is optional too, and new cells can be outside it.
-                Ok(format!("<{}>", row.without(&["spans"])))
-            }
+            Some(value) => Ok(with_value(&tag, value)),
+            None if tag.is_end => Ok(format!("</{}>", tag.full_name())),
+            None => Ok(self.open(&tag)),
+        }
+    }
+
+    /// The start tag of a row or of all rows, also if it was `<row/>`.
+    fn open(&mut self, tag: &Tag) -> String {
+        // The style of a row only applies with `customFormat`.
+        let style = tag.attribute("s").filter(|_| tag.is_true("customFormat"));
+        self.row_style = style;
+        // `spans` is optional too, and new cells can be outside it.
+        format!("<{}>", tag.without(&["spans"]))
+    }
+
+    fn new_tag(&self, at: Position) -> Tag<'static> {
+        let p = &self.prefix;
+        match at {
+            (row, ROW_START) => Tag::start(format!(r#"{p}row r="{row}""#)),
+            (_, ROW_END) => Tag::end(format!("{p}row")),
+            _ => self.new_cell(at),
         }
     }
 
@@ -173,7 +180,7 @@ impl<'a> Sheet<'a> {
         let column_style = column_style.map(|(_, style)| style);
         let style = self.row_style.as_ref().or(column_style);
         let style = style.map_or(String::new(), |style| format!(r#" s="{style}""#));
-        Tag::new(format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(at)))
+        Tag::start(format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(at)))
     }
 }
 

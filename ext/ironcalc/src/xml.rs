@@ -76,9 +76,7 @@ impl<'a> Iterator for Pieces<'a> {
             }
             Ok(Event::End(tag)) => {
                 self.open_tags -= 1;
-                let content = BytesStart::new(tag.name().0.to_string());
-                let is_end = true;
-                Some(Tag { content, is_end })
+                Some(Tag::end(tag.name().0.to_string()))
             }
             Ok(_) => None,
             Err(error) => return Some(Err(error.into())),
@@ -90,10 +88,16 @@ impl<'a> Iterator for Pieces<'a> {
 
 impl Tag<'_> {
     /// A start tag that isn't in the XML yet, from its name and attributes.
-    pub(crate) fn new(content: String) -> Tag<'static> {
+    pub(crate) fn start(content: String) -> Tag<'static> {
         let name_length = content.find(' ').unwrap_or(content.len());
         let content = BytesStart::from_content(content, name_length);
         let is_end = false;
+        Tag { content, is_end }
+    }
+
+    pub(crate) fn end(name: String) -> Tag<'static> {
+        let content = BytesStart::new(name);
+        let is_end = true;
         Tag { content, is_end }
     }
 
