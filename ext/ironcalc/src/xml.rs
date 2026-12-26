@@ -129,11 +129,6 @@ impl Tag<'_> {
         Some(attribute.value.into_owned())
     }
 
-    pub(crate) fn is_true(&self, attribute: &str) -> bool {
-        let value = self.attribute(attribute);
-        value.is_some_and(|value| value == "1" || value == "true")
-    }
-
     /// The name and the attributes, except the dropped ones.
     pub(crate) fn without(&self, dropped: &[&str]) -> String {
         // Checking for duplicates can take seconds on a tag with thousands of

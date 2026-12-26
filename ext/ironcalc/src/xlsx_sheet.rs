@@ -175,9 +175,7 @@ impl<'a> Sheet<'a> {
     /// The start tag of a row or of `<sheetData>`. `<row/>` becomes `<row>`, as
     /// cells and a `</row>` follow.
     fn open(&mut self, tag: &Tag) -> String {
-        // The style of a row only applies with `customFormat`.
-        let style = tag.attribute("s").filter(|_| tag.is_true("customFormat"));
-        self.row_style = style;
+        self.row_style = tag.attribute("s");
         // `spans` says which columns have cells. It is optional, and new cells
         // can be outside it.
         format!("<{}>", tag.without(&["spans"]))

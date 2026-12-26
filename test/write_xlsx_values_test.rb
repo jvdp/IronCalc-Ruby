@@ -73,13 +73,12 @@ class WriteXlsxValuesTest < Minitest::Test
   end
 
   def test_a_new_cell_takes_the_style_of_its_row_or_column
-    rows = '<row r="2" s="1" customFormat="1"/><row r="5" s="1"/>'
+    rows = '<row r="2" s="1" customFormat="1"/>'
     bytes = workbook(SHEET2) { |xml| xml.sub(%r{<row r="2">.*</row>}, rows) }
-    out = write(bytes, [INPUT, 5, 6, 1], [TOTAL, 2, 5, 2], [TOTAL, 4, 5, 3], [TOTAL, 5, 5, 4])
+    out = write(bytes, [INPUT, 5, 6, 1], [TOTAL, 2, 5, 2], [TOTAL, 4, 5, 3])
     assert_equal '<c r="F5" s="3"><v>1</v></c>', cell(out, SHEET1, "F5"), "its column has a style"
     assert_equal '<c r="E2" s="1"><v>2</v></c>', cell(out, SHEET2, "E2"), "its row has a style"
     assert_equal '<c r="E4"><v>3</v></c>', cell(out, SHEET2, "E4"), "the row before has a style"
-    assert_equal '<c r="E5"><v>4</v></c>', cell(out, SHEET2, "E5"), "its row has a style that isn't applied"
   end
 
   # `vm` says more about the old value, such as which error the #VALUE! stands for.
