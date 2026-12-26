@@ -4,7 +4,8 @@ use std::io::{Cursor, Write};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_sheet::{write_values, Value, Values};
@@ -81,9 +82,7 @@ fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Resul
         let name = file.name()?.into_owned();
         match changed.get(name.as_str()) {
             Some(xml) => {
-                let options = file.options();
-                let options = options.compression_method(CompressionMethod::Deflated);
-                writer.start_file(name, options)?;
+                writer.start_file(name, SimpleFileOptions::default())?;
                 writer.write_all(xml.as_bytes())?;
             }
             None => writer.raw_copy_file(file)?,
