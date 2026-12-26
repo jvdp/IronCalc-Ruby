@@ -26,8 +26,8 @@ const ROW_START: i32 = 0;
 const ROW_END: i32 = i32::MAX;
 /// The place of what comes before the rows, and where the rows start and end.
 const TOP: Position = (0, 0);
-const START: Position = (0, 1);
-const END: Position = (i32::MAX, ROW_END);
+const SHEET_DATA_START: Position = (0, 1);
+const SHEET_DATA_END: Position = (i32::MAX, ROW_END);
 
 /// The values to write, by row and column.
 pub(crate) type Values<'a> = BTreeMap<(i32, i32), &'a Value>;
@@ -76,7 +76,12 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
 fn with_rows(values: Values<'_>) -> BTreeMap<Position, Option<&Value>> {
     let mut all = BTreeMap::new();
     for ((row, column), value) in values {
-        let around = [START, (row, ROW_START), (row, ROW_END), END];
+        let around = [
+            SHEET_DATA_START,
+            (row, ROW_START),
+            (row, ROW_END),
+            SHEET_DATA_END,
+        ];
         all.extend(around.map(|at| (at, None)));
         all.insert((row, column), Some(value));
     }
@@ -112,7 +117,7 @@ impl<'a> Sheet<'a> {
         let piece = match self.at {
             TOP => self.before_rows(piece),
             // Other things there can have tags with the same names.
-            END => piece,
+            SHEET_DATA_END => piece,
             _ => self.in_rows(piece)?,
         };
         Ok(Some(piece))
@@ -125,7 +130,7 @@ impl<'a> Sheet<'a> {
             ("dimension", _) => piece.xml = "",
             ("col", false) => self.column_styles.extend(column_style(tag)),
             ("sheetData", false) => {
-                self.at = START;
+                self.at = SHEET_DATA_START;
                 self.prefix = tag.prefix().to_string();
             }
             _ => {}
@@ -145,7 +150,7 @@ impl<'a> Sheet<'a> {
                 self.at = (row, column_number(tag, row, column)?);
                 piece = self.pieces.whole(piece)?;
             }
-            ("sheetData", true) => self.at = END,
+            ("sheetData", true) => self.at = SHEET_DATA_END,
             _ => {}
         }
         Ok(piece)
