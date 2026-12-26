@@ -56,15 +56,14 @@ impl<'a> Pieces<'a> {
 }
 
 impl<'a> Iterator for Pieces<'a> {
-    type Item = Result<Piece<'a>, DeError>;
+    type Item = Result<Piece<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let start = self.offset();
         let tag = match self.reader.read_event() {
             Ok(Event::Eof) if self.open_tags > 0 => {
                 self.open_tags = 0;
-                let error = "a tag isn't closed".to_string();
-                return Some(Err(DeError::Custom(error)));
+                return Some(Err("a tag isn't closed".into()));
             }
             Ok(Event::Eof) => return None,
             Ok(Event::Start(content)) => {

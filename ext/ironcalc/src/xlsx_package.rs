@@ -1,13 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor};
 
-use quick_xml::DeError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zip::result::ZipResult;
 use zip::ZipArchive;
 
-use crate::xml::Pieces;
+use crate::xml::{Pieces, Result};
 
 pub(crate) const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
@@ -108,7 +107,7 @@ fn read_tags<T: DeserializeOwned>(
 }
 
 /// The tags with this name at any depth, as the engine finds them.
-fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
+fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>> {
     let mut found = Vec::new();
     for piece in Pieces::new(xml) {
         if let Some(tag) = piece?.tag {
