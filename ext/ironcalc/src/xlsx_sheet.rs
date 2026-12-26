@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
@@ -6,7 +5,7 @@ use quick_xml::escape::partial_escape;
 use serde::Deserialize;
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use crate::xml::{Pieces, Result, Tag};
+use crate::xml::{Piece, Pieces, Result, Tag};
 
 #[derive(Deserialize)]
 #[serde(
@@ -58,11 +57,11 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let mut out = String::with_capacity(xml.len());
     while let Some(piece) = sheet.read()? {
         while let Some((at, value)) = values.next_if(|(at, _)| *at < sheet.at) {
-            out += &sheet.write(None, at, value)?;
+            out += &sheet.write(Piece::default(), at, value)?;
         }
         match values.next_if(|(at, _)| *at == sheet.at) {
-            Some((at, value)) => out += &sheet.write(Some(piece), at, value)?,
-            None => out += &piece.xml,
+            Some((at, value)) => out += &sheet.write(piece, at, value)?,
+            None => out += piece.xml,
         }
     }
     match values.next() {
@@ -81,14 +80,6 @@ fn with_rows(values: Values<'_>) -> BTreeMap<Position, Option<&Value>> {
         all.insert((row, column), Some(value));
     }
     all
-}
-
-/// A row start, a row end, a whole cell, or anything between them.
-struct Piece<'a> {
-    xml: Cow<'a, str>,
-    tag: Option<Tag<'a>>,
-    /// What is in a cell.
-    content: &'a str,
 }
 
 struct Sheet<'a> {
@@ -112,16 +103,15 @@ impl<'a> Sheet<'a> {
         }
     }
 
+    /// The next piece. A cell is one piece, with everything in it.
     fn read(&mut self) -> Result<Option<Piece<'a>>> {
-        let Some(piece) = self.pieces.next().transpose()? else {
+        let Some(mut piece) = self.pieces.next().transpose()? else {
             return Ok(None);
         };
-        let mut xml = Cow::Borrowed(piece.xml);
-        let mut content = "";
         if let Some(tag) = piece.tag.as_ref().filter(|_| self.at != END) {
             match (tag.local_name(), tag.is_end) {
                 // It is optional, and new cells can be outside it.
-                ("dimension", _) => xml = "".into(),
+                ("dimension", _) => piece.xml = "",
                 ("col", false) => self.column_styles.extend(column_style(tag)),
                 ("sheetData", false) => {
                     self.at = START;
@@ -132,22 +122,20 @@ impl<'a> Sheet<'a> {
                 ("row", true) => self.at.1 = ROW_END,
                 ("c", false) => {
                     self.at.1 = column_number(tag, self.at.0, self.at.1)?;
-                    (xml, content) = self.pieces.whole(&piece)?;
+                    piece = self.pieces.whole(piece)?;
                 }
                 _ => {}
             }
         }
-        let tag = piece.tag;
-        Ok(Some(Piece { xml, tag, content }))
+        Ok(Some(piece))
     }
 
-    /// The XML for a start tag, an end tag or a cell, from the one there is.
-    fn write(&mut self, old: Option<Piece>, at: Position, value: Option<&Value>) -> Result<String> {
-        let content = old.as_ref().map_or("", |old| old.content);
-        let tag = old.and_then(|old| old.tag);
-        let tag = tag.unwrap_or_else(|| self.new_tag(at));
+    /// The XML for a start tag, an end tag or a cell, from the one there is. An
+    /// empty piece gets a new tag.
+    fn write(&mut self, piece: Piece, at: Position, value: Option<&Value>) -> Result<String> {
+        let tag = piece.tag.unwrap_or_else(|| self.new_tag(at));
         match value {
-            Some(_) if has_formula(content)? => {
+            Some(_) if has_formula(piece.xml)? => {
                 Err(format!("{} holds a formula", cell_name(at)).into())
             }
             Some(value) => Ok(with_value(&tag, value)),
@@ -185,9 +173,12 @@ impl<'a> Sheet<'a> {
 }
 
 fn has_formula(cell: &str) -> Result<bool> {
-    let pieces: Vec<_> = Pieces::new(cell).collect::<Result<_, _>>()?;
-    let mut tags = pieces.iter().filter_map(|piece| piece.tag.as_ref());
-    Ok(tags.any(|tag| tag.local_name() == "f"))
+    for piece in Pieces::new(cell) {
+        if piece?.tag.is_some_and(|tag| tag.local_name() == "f") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {

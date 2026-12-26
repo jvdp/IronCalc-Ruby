@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::error::Error;
 
 use quick_xml::events::{BytesStart, Event};
@@ -14,6 +13,7 @@ pub(crate) struct Pieces<'a> {
     open_tags: usize,
 }
 
+#[derive(Default)]
 pub(crate) struct Piece<'a> {
     /// The piece as it is in the XML. `<a/>` comes with the start tag, and is
     /// followed by an empty end tag.
@@ -42,18 +42,16 @@ impl<'a> Pieces<'a> {
         self.reader.buffer_position() as usize
     }
 
-    /// Reads on until the end of the element that starts with this piece. Gives
-    /// all of its XML, and what is between its tags.
-    pub(crate) fn whole(&mut self, piece: &Piece) -> Result<(Cow<'a, str>, &'a str)> {
+    /// Reads on until the end of the element that starts with this piece, and
+    /// gives all of it as one piece.
+    pub(crate) fn whole(&mut self, piece: Piece<'a>) -> Result<Piece<'a>> {
         let start = self.offset() - piece.xml.len();
-        let tag = piece.tag.as_ref().ok_or("it isn't a tag")?;
-        let content = self.reader.read_to_end(tag.content.name())?;
-        self.open_tags -= 1;
-        let whole = &self.xml[start..self.offset()];
-        Ok((
-            whole.into(),
-            &self.xml[content.start as usize..content.end as usize],
-        ))
+        if let Some(tag) = &piece.tag {
+            self.reader.read_to_end(tag.content.name())?;
+            self.open_tags -= 1;
+        }
+        let xml = &self.xml[start..self.offset()];
+        Ok(Piece { xml, ..piece })
     }
 }
 
