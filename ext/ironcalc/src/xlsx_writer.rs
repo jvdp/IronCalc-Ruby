@@ -101,7 +101,8 @@ const BEFORE_CALC_PR: [&str; 4] = [
 /// The XML of the workbook with `<calcPr fullCalcOnLoad="1"/>`, which makes
 /// Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
-    let prefix = root_prefix(xml)?;
+    let root = Pieces::new(xml).find_map(|piece| piece.ok()?.tag);
+    let prefix = root.map_or(String::new(), |root| root.prefix().to_string());
     let mut calc_pr = None;
     let mut place = 0;
     let mut out = String::with_capacity(xml.len());
@@ -126,13 +127,4 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
     let tag = tag.without(&["fullCalcOnLoad"]);
     out.insert_str(place, &format!(r#"<{tag} fullCalcOnLoad="1"/>"#));
     Ok(out)
-}
-
-fn root_prefix(xml: &str) -> Result<String> {
-    for piece in Pieces::new(xml) {
-        if let Some(root) = piece?.tag {
-            return Ok(root.prefix().to_string());
-        }
-    }
-    Ok(String::new())
 }
