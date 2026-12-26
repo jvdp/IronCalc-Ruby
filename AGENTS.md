@@ -66,6 +66,7 @@ bundle exec ruby -Itest test/surface_test.rb -n test_NAME
 - `defined_names_test.rb` — defined names on both APIs, including xlsx and icalc round-trips and undo coverage.
 - `load_threads_test.rb` — other threads during a load, loads at the same time, and interrupted loads.
 - `inspect_xlsx_test.rb` — `inspect_xlsx` on synthetic workbooks from `xlsx_builder.rb`, and against the engine on all of its test workbooks.
+- `write_xlsx_values_test.rb` — `write_xlsx_values` on synthetic workbooks, and against the engine on its test workbooks.
 - `utils_test.rb` — the module-level utility functions.
 - `calc_tests_test.rb` — formula-evaluation regression guard: one test per `calc_tests/**/*.xlsx` fixture, loaded once unevaluated (Excel's cached values) vs once evaluated (IronCalc's recompute), compared cell-by-cell with the engine's relative epsilon (and per-file `METADATA!A1` epsilon/locale overrides, read as cell *content* — the formatted value shows `#VALUE!`). This re-validates the *engine* through the binding on every dependency bump.
 
@@ -100,9 +101,11 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `model.rs` — `IronCalc::Model`, the raw API, plus shared conversions (`to_ruby` / `from_ruby` for serde structs, colors, defined names).
   - `user_model.rs` — `IronCalc::UserModel`, the user API.
   - `error.rs` — `IronCalc::Error` exception (`Lazy<ExceptionClass>`), via `workbook_error`.
-  - `gvl.rs` — `call_without_gvl`, which the load functions run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
+  - `gvl.rs` — `call_without_gvl`, which the load functions, `inspect_xlsx` and `write_xlsx_values` run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
   - `xlsx_package.rs` — `inspect_xlsx`: the files and sheets in an xlsx, read without the engine.
-  - `xml.rs` — going through the tags of some XML.
+  - `xlsx_writer.rs` — `write_xlsx_values`: copies the xlsx with the changed sheets in it.
+  - `xlsx_sheet.rs` — writes values into the XML of one sheet.
+  - `xml.rs` — reads XML piece by piece: its tags, and what is between them.
 - **`lib/ironcalc.rb`** — version-aware require of the native extension (built gems put it under a Ruby-version subdir; a local compile sits directly in `lib/ironcalc/`), then `model.rb`.
 - **`lib/ironcalc/model.rb`** — the Ruby helpers: `defined_names`, `valid_defined_name?`, `batch`.
 - **`tasks/`** — `parity.rake`, `yard.rake`, `changelog.rake`, `release.rake`.

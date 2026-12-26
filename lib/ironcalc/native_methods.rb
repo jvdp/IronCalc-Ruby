@@ -186,6 +186,36 @@ module IronCalc
   #   @return [Hash] +{files:, sheets:, problems:}+
   #   @raise [IronCalc::Error] if the bytes aren't a readable zip
 
+  # @!method write_xlsx_values(xlsx_bytes, cells)
+  #   @!scope class
+  #   Writes values into an xlsx file and keeps everything else in it, such as
+  #   charts, pictures and data validation. Use it to fill in a file you didn't
+  #   make: saving a {Model} keeps only what IronCalc knows.
+  #
+  #     xlsx_bytes = File.binread("in.xlsx")
+  #     xlsx_bytes = IronCalc.write_xlsx_values(xlsx_bytes, [
+  #       {sheet: 0, row: 3, column: 2, value: 250},
+  #       {sheet: 0, row: 3, column: 1, value: "low"}
+  #     ])
+  #     File.binwrite("out.xlsx", xlsx_bytes)
+  #
+  #   A cell keeps its style; a new one takes that of its row or column. The
+  #   results of formulas aren't updated: Excel recalculates them when it opens
+  #   the file, but other programs, such as LibreOffice, can show the old ones.
+  #   A pivot table keeps its old numbers until it's refreshed.
+  #
+  #   @param xlsx_bytes [String] the content of the xlsx file
+  #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+. +sheet+ is
+  #     the position in the +sheets+ of {.inspect_xlsx}, from 0; rows and columns
+  #     count from 1. The value is a number, text, a boolean, or nil to clear the
+  #     cell. Text stays text, also <tt>"=1+1"</tt>. Pass a long number, such as an
+  #     order number of 18 digits, as text: Excel only keeps the first 15. A date
+  #     is Excel's number for it, such as 46023 for 2026-01-01. Some old workbooks,
+  #     mostly from Excel for Mac, count from 1904: there it is 1462 less.
+  #   @return [String] the content of the new xlsx file
+  #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, if a
+  #     number is infinite or NaN, or if the file is damaged or encrypted
+
   # @!method parse_reference_a1(reference)
   #   @!scope class
   #   Parses A1 notation into +{ row:, column:, absolute_row:, absolute_column: }+,

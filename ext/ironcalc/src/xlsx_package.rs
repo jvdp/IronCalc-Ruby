@@ -1,20 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor};
 
-use quick_xml::DeError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zip::result::ZipResult;
 use zip::ZipArchive;
 
-use crate::xml::Tags;
+use crate::xml::{Pieces, Result};
 
-const WORKBOOK: &str = "xl/workbook.xml";
+pub(crate) const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
 const MAX_PARSED: u64 = 32 << 20;
 const MAX_MESSAGE: usize = 300;
 
-type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
+pub(crate) type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 #[derive(Serialize)]
 struct File {
@@ -24,16 +23,16 @@ struct File {
 }
 
 #[derive(Serialize)]
-struct Sheet {
-    name: String,
-    file: String,
+pub(crate) struct Sheet {
+    pub(crate) name: String,
+    pub(crate) file: String,
 }
 
 #[derive(Serialize)]
 pub(crate) struct Inspection {
     files: Vec<File>,
-    sheets: Vec<Sheet>,
-    problems: Vec<String>,
+    pub(crate) sheets: Vec<Sheet>,
+    pub(crate) problems: Vec<String>,
 }
 
 pub(crate) fn inspect(package: &[u8]) -> Result<Inspection, String> {
@@ -89,7 +88,7 @@ struct Relationship {
 
 /// The text of a file in the zip, without the byte order mark that some
 /// programs put in front.
-fn read(archive: &mut Archive, file: &str) -> Result<String, String> {
+pub(crate) fn read(archive: &mut Archive, file: &str) -> Result<String, String> {
     let zipped = archive.by_name(file).map_err(|e| format!("{file}: {e}"))?;
     let xml = io::read_to_string(zipped).map_err(|e| format!("{file}: {e}"))?;
     Ok(xml.trim_start_matches('\u{feff}').to_string())
@@ -108,12 +107,13 @@ fn read_tags<T: DeserializeOwned>(
 }
 
 /// The tags with this name at any depth, as the engine finds them.
-fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>, DeError> {
+fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>> {
     let mut found = Vec::new();
-    for tag in Tags::new(xml) {
-        let tag = tag?;
-        if tag.local_name() == name && !tag.is_end {
-            found.push(tag.attributes()?);
+    for piece in Pieces::new(xml) {
+        if let Some(tag) = piece?.tag {
+            if tag.local_name() == name && !tag.is_end {
+                found.push(tag.attributes()?);
+            }
         }
     }
     Ok(found)
