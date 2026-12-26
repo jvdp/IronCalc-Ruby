@@ -208,9 +208,10 @@ module IronCalc
   #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+. +sheet+ is
   #     the position in the +sheets+ of {.inspect_xlsx}, from 0; rows and columns
   #     count from 1. The value is a number, text, a boolean, or nil to clear the
-  #     cell. Text stays text, also <tt>"=1+1"</tt>. A date is Excel's number for it,
-  #     such as 46023 for 2026-01-01. Some old workbooks, mostly from Excel for
-  #     Mac, count from 1904: there it is 1462 less.
+  #     cell. Text stays text, also <tt>"=1+1"</tt>. Pass a long number, such as an
+  #     order number of 18 digits, as text: Excel only keeps the first 15. A date
+  #     is Excel's number for it, such as 46023 for 2026-01-01. Some old workbooks,
+  #     mostly from Excel for Mac, count from 1904: there it is 1462 less.
   #   @return [String] the content of the new xlsx file
   #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, if a
   #     number is infinite or NaN, or if the file is damaged or encrypted
