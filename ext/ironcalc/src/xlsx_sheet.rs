@@ -184,9 +184,9 @@ impl<'a> Sheet<'a> {
     }
 
     fn new_cell(&self, at: Position) -> Tag<'static> {
-        let mut columns = self.column_styles.iter();
-        let column_style = columns.find(|(columns, _)| columns.contains(&at.1));
-        let column_style = column_style.map(|(_, style)| style);
+        let mut styles = self.column_styles.iter();
+        let column_style =
+            styles.find_map(|(columns, style)| columns.contains(&at.1).then_some(style));
         let style = self.row_style.as_ref().or(column_style);
         let style = style.map_or(String::new(), |style| format!(r#" s="{style}""#));
         Tag::start(format!(r#"{}c r="{}"{style}"#, self.prefix, cell_name(at)))
