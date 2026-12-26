@@ -24,7 +24,8 @@ pub(crate) enum Value {
 type Position = (i32, i32);
 const ROW_START: i32 = 0;
 const ROW_END: i32 = i32::MAX;
-/// Where the rows of a sheet start and end.
+/// The place of what comes before the rows, and where the rows start and end.
+const TOP: Position = (0, 0);
 const START: Position = (0, 1);
 const END: Position = (i32::MAX, ROW_END);
 
@@ -96,7 +97,7 @@ impl<'a> Sheet<'a> {
     fn new(xml: &'a str) -> Self {
         Sheet {
             pieces: Pieces::new(xml),
-            at: (0, 0),
+            at: TOP,
             prefix: String::new(),
             column_styles: Vec::new(),
             row_style: None,
@@ -105,29 +106,49 @@ impl<'a> Sheet<'a> {
 
     /// The next piece. A cell is one piece, with everything in it.
     fn read(&mut self) -> Result<Option<Piece<'a>>> {
-        let Some(mut piece) = self.pieces.next().transpose()? else {
+        let Some(piece) = self.pieces.next().transpose()? else {
             return Ok(None);
         };
-        if let Some(tag) = piece.tag.as_ref().filter(|_| self.at != END) {
-            match (tag.local_name(), tag.is_end) {
-                // It is optional, and new cells can be outside it.
-                ("dimension", _) => piece.xml = "",
-                ("col", false) => self.column_styles.extend(column_style(tag)),
-                ("sheetData", false) => {
-                    self.at = START;
-                    self.prefix = tag.prefix().to_string();
-                }
-                ("sheetData", true) => self.at = END,
-                ("row", false) => self.at = (row_number(tag, self.at.0)?, ROW_START),
-                ("row", true) => self.at.1 = ROW_END,
-                ("c", false) => {
-                    self.at.1 = column_number(tag, self.at.0, self.at.1)?;
-                    piece = self.pieces.whole(piece)?;
-                }
-                _ => {}
-            }
-        }
+        let piece = match self.at {
+            TOP => self.before_rows(piece),
+            // Other things there can have tags with the same names.
+            END => piece,
+            _ => self.in_rows(piece)?,
+        };
         Ok(Some(piece))
+    }
+
+    fn before_rows(&mut self, mut piece: Piece<'a>) -> Piece<'a> {
+        let Some(tag) = &piece.tag else { return piece };
+        match (tag.local_name(), tag.is_end) {
+            // It is optional, and new cells can be outside it.
+            ("dimension", _) => piece.xml = "",
+            ("col", false) => self.column_styles.extend(column_style(tag)),
+            ("sheetData", false) => {
+                self.at = START;
+                self.prefix = tag.prefix().to_string();
+            }
+            _ => {}
+        }
+        piece
+    }
+
+    fn in_rows(&mut self, mut piece: Piece<'a>) -> Result<Piece<'a>> {
+        let Some(tag) = &piece.tag else {
+            return Ok(piece);
+        };
+        let (row, column) = self.at;
+        match (tag.local_name(), tag.is_end) {
+            ("row", false) => self.at = (row_number(tag, row)?, ROW_START),
+            ("row", true) => self.at = (row, ROW_END),
+            ("c", false) => {
+                self.at = (row, column_number(tag, row, column)?);
+                piece = self.pieces.whole(piece)?;
+            }
+            ("sheetData", true) => self.at = END,
+            _ => {}
+        }
+        Ok(piece)
     }
 
     /// The XML for a start tag, an end tag or a cell, from the one there is. An
