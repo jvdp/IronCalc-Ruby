@@ -176,9 +176,7 @@ impl<'a> Sheet<'a> {
     /// cells and a `</row>` follow.
     fn open(&mut self, tag: &Tag) -> String {
         self.row_style = tag.attribute("s");
-        // `spans` says which columns have cells. It is optional, and new cells
-        // can be outside it.
-        format!("<{}>", tag.without(&["spans"]))
+        format!("<{}>", tag.without(&[]))
     }
 
     /// Never for `<sheetData>`: no value is written to a sheet without one.
@@ -248,15 +246,11 @@ fn with_value(cell: &Tag, value: &Value) -> String {
     let (kind, content) = match value {
         Value::Blank => return format!("<{tag}/>"),
         Value::Bool(value) => (r#" t="b""#, plain(if *value { "1" } else { "0" })),
-        // `{value}` would write all the zeros of 1e300. `{value:?}` doesn't,
-        // but writes 250 as `250.0`.
+        // `{value}` would write 1e300 with all its zeros, and Excel doesn't
+        // accept that. `{value:?}` doesn't, but writes 250 as `250.0`.
         Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
-        // The engine decodes `_x0007_` in a `str`, but not in an `inlineStr`.
-        Value::Text(text) if encode(text) != *text => {
-            (r#" t="str""#, plain(&partial_escape(encode(text))))
-        }
         Value::Text(text) => {
-            let text = partial_escape(text);
+            let text = partial_escape(encode(text));
             let text = format!(r#"<{p}t xml:space="preserve">{text}</{p}t>"#);
             (r#" t="inlineStr""#, format!("<{p}is>{text}</{p}is>"))
         }

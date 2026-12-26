@@ -43,14 +43,21 @@ class WriteXlsxValuesTest < Minitest::Test
       nil => '<c r="B3" s="1"/>',
       "low" => '<c r="B3" s="1" t="inlineStr"><is><t xml:space="preserve">low</t></is></c>',
       "=1+1" => '<c r="B3" s="1" t="inlineStr"><is><t xml:space="preserve">=1+1</t></is></c>',
-      " R&D <a>\r" => '<c r="B3" s="1" t="inlineStr"><is><t xml:space="preserve"> R&amp;D &lt;a&gt;&#13;</t></is></c>',
-      "a_x0041_b" => '<c r="B3" s="1" t="str"><v>a_x005F_x0041_b</v></c>',
-      "bell\a" => '<c r="B3" s="1" t="str"><v>bell_x0007_</v></c>'
+      " R&D <a>\r" => '<c r="B3" s="1" t="inlineStr"><is><t xml:space="preserve"> R&amp;D &lt;a&gt;&#13;</t></is></c>'
     }.each do |value, xml|
       out = write(workbook, [INPUT, 3, 2, value])
       assert_equal xml, cell(out, SHEET1, "B3")
       read = load(out).get_cell_value_by_index(INPUT, 3, 2)
       value.nil? ? assert_nil(read) : assert_equal(value, read)
+    end
+  end
+
+  # Excel shows these as the text that was written. The engine shows the codes:
+  # https://github.com/ironcalc/IronCalc/issues/1836
+  def test_encodes_text_as_excel_does
+    {"a_x0041_b" => "a_x005F_x0041_b", "bell\a" => "bell_x0007_"}.each do |text, encoded|
+      out = write(workbook, [INPUT, 3, 2, text])
+      assert_equal %(<c r="B3" s="1" t="inlineStr"><is><t xml:space="preserve">#{encoded}</t></is></c>), cell(out, SHEET1, "B3")
     end
   end
 
@@ -108,7 +115,6 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_equal [WORKBOOK, SHEET1], old.keys.select { old[_1] != new[_1] }
     expected = content(workbook, SHEET1)
       .sub('<dimension ref="A1:H10"/>', "")
-      .sub('<row r="3" spans="1:4">', '<row r="3">')
       .sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>')
     assert_equal expected, content(out, SHEET1)
   end

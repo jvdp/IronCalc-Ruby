@@ -27,8 +27,8 @@ fn read_value<'de, D: Deserializer<'de>>(value: D) -> Result<Value, D::Error> {
 }
 
 /// The xlsx with these values in it. Everything else stays as it is, except for
-/// `<dimension>` and `spans` in a changed sheet, and a setting that makes Excel
-/// recalculate the workbook when it opens it.
+/// `<dimension>` in a changed sheet, and a setting that makes Excel recalculate
+/// the workbook when it opens it.
 pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     let inspection = inspect(package)?;
     if let Some(problem) = inspection.problems.into_iter().next() {
