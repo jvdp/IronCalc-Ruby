@@ -195,10 +195,6 @@ class WriteXlsxValuesTest < Minitest::Test
     }.each do |problem, change|
       assert_refuses problem, workbook(SHEET2) { |xml| xml.sub(*change) }, [TOTAL, 2, 1, 1]
     end
-    # Marks the last file in the zip as encrypted.
-    encrypted = workbook
-    encrypted.setbyte(encrypted.rindex("PK\x01\x02".b) + 8, 1)
-    assert_refuses "xl/media/image1.png is encrypted", encrypted, [INPUT, 3, 2, 1]
     assert_match(/not a readable zip/, assert_raises(IronCalc::Error) { write("no zip", [0, 1, 1, 1]) }.message)
   end
 

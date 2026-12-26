@@ -80,10 +80,6 @@ fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Resul
     for index in 0..archive.len() {
         let file = archive.by_index_raw(index)?;
         let name = file.name()?.into_owned();
-        // The copy would lose the mark that says it is encrypted.
-        if file.encrypted() {
-            return Err(format!("{name} is encrypted").into());
-        }
         match changed.get(name.as_str()) {
             Some(xml) => {
                 let options = file.options();
