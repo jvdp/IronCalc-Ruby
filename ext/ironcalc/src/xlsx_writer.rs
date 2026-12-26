@@ -91,12 +91,7 @@ fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Resul
 
 /// The tags in a workbook have a fixed order: `<calcPr>` comes right after the
 /// last of these. `<sheets>` is always there, so tags before it don't matter.
-const BEFORE_CALC_PR: [&str; 4] = [
-    "sheets",
-    "functionGroups",
-    "externalReferences",
-    "definedNames",
-];
+const BEFORE_CALC_PR: [&str; 3] = ["sheets", "externalReferences", "definedNames"];
 
 /// The XML of the workbook with `<calcPr fullCalcOnLoad="1"/>`, which makes
 /// Excel recalculate.
