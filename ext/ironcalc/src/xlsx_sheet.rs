@@ -22,15 +22,14 @@ pub(crate) enum Value {
 
 /// A row and a column. The start and the end of a row count as its first and
 /// last column, so that everything in a sheet has a place in one order.
-pub(crate) type Position = (i32, i32);
-pub(crate) const ROW_START: i32 = 0;
-pub(crate) const ROW_END: i32 = i32::MAX;
+type Position = (i32, i32);
+const ROW_START: i32 = 0;
+const ROW_END: i32 = i32::MAX;
 /// Where the rows of a sheet end.
 const END: Position = (i32::MAX, ROW_END);
 
-/// What to write, in the order of a sheet. The start and the end of a row have
-/// no value.
-pub(crate) type Values<'a> = BTreeMap<Position, Option<&'a Value>>;
+/// The values to write, by row and column.
+pub(crate) type Values<'a> = BTreeMap<(i32, i32), &'a Value>;
 
 /// The XML of a sheet with these values in it. A sheet looks like this:
 ///
@@ -54,7 +53,7 @@ pub(crate) type Values<'a> = BTreeMap<Position, Option<&'a Value>>;
 /// the values. A piece with the same place as a value is changed.
 pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let mut sheet = Sheet::new(xml);
-    let mut values = values.into_iter().peekable();
+    let mut values = with_rows(values).into_iter().peekable();
     let mut out = String::with_capacity(xml.len());
     while let Some(piece) = sheet.read()? {
         while let Some((at, value)) = values.next_if(|(at, _)| *at < sheet.at) {
@@ -69,6 +68,17 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
         Some(_) => Err("it has no place for cells".into()),
         None => Ok(out),
     }
+}
+
+/// The values, with the start and the end of their rows, which have no value.
+fn with_rows(values: Values<'_>) -> BTreeMap<Position, Option<&Value>> {
+    let mut all = BTreeMap::new();
+    for ((row, column), value) in values {
+        all.insert((row, ROW_START), None);
+        all.insert((row, column), Some(value));
+        all.insert((row, ROW_END), None);
+    }
+    all
 }
 
 /// A row start, a row end, a whole cell, or anything between them.

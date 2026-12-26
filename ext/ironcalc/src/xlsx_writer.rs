@@ -6,7 +6,7 @@ use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
-use crate::xlsx_sheet::{write_values, Value, Values, ROW_END, ROW_START};
+use crate::xlsx_sheet::{write_values, Value, Values};
 use crate::xml::{Pieces, Result};
 
 #[derive(Deserialize)]
@@ -47,9 +47,7 @@ fn values_by_sheet(cells: &[Cell]) -> Result<BTreeMap<usize, Values<'_>>> {
     for cell in cells {
         check(cell)?;
         let values = sheets.entry(cell.sheet).or_default();
-        values.insert((cell.row, ROW_START), None);
-        values.insert((cell.row, cell.column), Some(&cell.value));
-        values.insert((cell.row, ROW_END), None);
+        values.insert((cell.row, cell.column), &cell.value);
     }
     Ok(sheets)
 }
