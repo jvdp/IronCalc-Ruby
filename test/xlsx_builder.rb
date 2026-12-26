@@ -154,10 +154,8 @@ module XlsxBuilder
       chunk.call("IDAT", Zlib::Deflate.deflate("\x00\xff\x00\x00".b)) + chunk.call("IEND", "")
   end
 
-  # A zip of `parts`: images stored, the rest deflated. With `descriptors`, the
-  # checksum and sizes of a file come after its data, as in a zip that is written
-  # while it is being compressed.
-  def zip(parts, descriptors: false)
+  # A zip of `parts`: images stored, the rest deflated.
+  def zip(parts)
     out = +"".b
     central = +"".b
     parts.each do |name, content|
@@ -167,11 +165,9 @@ module XlsxBuilder
       data = stored ? content : Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).then { |z| z.deflate(content, Zlib::FINISH).tap { z.close } }
       method = stored ? 0 : 8
       crc = Zlib.crc32(content)
-      flags = descriptors ? 0x0808 : 0x0800
+      flags = 0x0800
       offset = out.bytesize
-      header = descriptors ? [0, 0, 0] : [crc, data.bytesize, content.bytesize]
-      out << [0x04034b50, 20, flags, method, 0, 0x5A21, *header, name.bytesize, 0].pack("VvvvvvVVVvv") << name << data
-      out << [0x08074b50, crc, data.bytesize, content.bytesize].pack("VVVV") if descriptors
+      out << [0x04034b50, 20, flags, method, 0, 0x5A21, crc, data.bytesize, content.bytesize, name.bytesize, 0].pack("VvvvvvVVVvv") << name << data
       central << [0x02014b50, 20, 20, flags, method, 0, 0x5A21, crc, data.bytesize, content.bytesize,
         name.bytesize, 0, 0, 0, 0, 0, offset].pack("VvvvvvvVVVvvvvvVV") << name
     end

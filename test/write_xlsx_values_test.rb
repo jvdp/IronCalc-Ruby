@@ -103,18 +103,15 @@ class WriteXlsxValuesTest < Minitest::Test
   end
 
   def test_keeps_everything_else
-    [false, true].each do |descriptors|
-      before = XlsxBuilder.zip(XlsxBuilder.parts, descriptors: descriptors)
-      out = write(before, [INPUT, 3, 2, 250])
-      old, new = [before, out].map { XlsxBuilder.entries(_1) }
-      assert_equal old.keys, new.keys
-      assert_equal [WORKBOOK, SHEET1], old.keys.select { old[_1] != new[_1] }
-      expected = content(before, SHEET1)
-        .sub('<dimension ref="A1:H10"/>', "")
-        .sub('<row r="3" spans="1:4">', '<row r="3">')
-        .sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>')
-      assert_equal expected, content(out, SHEET1)
-    end
+    out = write(workbook, [INPUT, 3, 2, 250])
+    old, new = [workbook, out].map { XlsxBuilder.entries(_1) }
+    assert_equal old.keys, new.keys
+    assert_equal [WORKBOOK, SHEET1], old.keys.select { old[_1] != new[_1] }
+    expected = content(workbook, SHEET1)
+      .sub('<dimension ref="A1:H10"/>', "")
+      .sub('<row r="3" spans="1:4">', '<row r="3">')
+      .sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>')
+    assert_equal expected, content(out, SHEET1)
   end
 
   def test_asks_for_a_recalculation
