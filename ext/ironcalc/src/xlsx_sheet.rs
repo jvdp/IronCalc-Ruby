@@ -5,7 +5,7 @@ use quick_xml::escape::partial_escape;
 use serde::Deserialize;
 use xlsx::base::expressions::utils::{is_valid_row, number_to_column, parse_reference_a1};
 
-use crate::xml::{Piece, Pieces, Result, Tag};
+use crate::xml::{Result, Tag, Token, Tokens};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -48,20 +48,20 @@ pub(crate) type Values<'a> = BTreeMap<(i32, i32), &'a Value>;
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
 ///
-/// This merges two streams in the order of the sheet: the pieces there are, and
-/// the values. A value at the place of a piece changes that piece; a value
-/// between two pieces gets a new one.
+/// This merges two streams in the order of the sheet: the tokens of its XML,
+/// and the values. A value at the place of a token changes that token; a value
+/// between two tokens gets a new one.
 pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let mut sheet = Sheet::new(xml);
     let mut values = with_rows(values).into_iter().peekable();
     let mut out = String::with_capacity(xml.len());
-    while let Some(piece) = sheet.read()? {
+    while let Some(token) = sheet.read()? {
         while let Some((at, value)) = values.next_if(|(at, _)| *at < sheet.at) {
-            out += &sheet.write(Piece::default(), at, value)?;
+            out += &sheet.write(Token::default(), at, value)?;
         }
         match values.next_if(|(at, _)| *at == sheet.at) {
-            Some((at, value)) => out += &sheet.write(piece, at, value)?,
-            None => out += piece.xml,
+            Some((at, value)) => out += &sheet.write(token, at, value)?,
+            None => out += token.xml,
         }
     }
     match values.next() {
@@ -88,8 +88,8 @@ fn with_rows(values: Values<'_>) -> BTreeMap<Position, Option<&Value>> {
 }
 
 struct Sheet<'a> {
-    pieces: Pieces<'a>,
-    /// The place of the last piece that has one.
+    tokens: Tokens<'a>,
+    /// The place of the last token that has one.
     at: Position,
     prefix: String,
     /// The columns that each `<col>` is about, and their style.
@@ -101,7 +101,7 @@ struct Sheet<'a> {
 impl<'a> Sheet<'a> {
     fn new(xml: &'a str) -> Self {
         Sheet {
-            pieces: Pieces::new(xml),
+            tokens: Tokens::new(xml),
             at: TOP,
             prefix: String::new(),
             column_styles: Vec::new(),
@@ -109,27 +109,27 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// The next piece. A cell is one piece, with everything in it.
-    fn read(&mut self) -> Result<Option<Piece<'a>>> {
-        let Some(piece) = self.pieces.next().transpose()? else {
+    /// The next token. A cell is one token, with everything in it.
+    fn read(&mut self) -> Result<Option<Token<'a>>> {
+        let Some(token) = self.tokens.next().transpose()? else {
             return Ok(None);
         };
-        let piece = match self.at {
-            TOP => self.before_rows(piece),
+        let token = match self.at {
+            TOP => self.before_rows(token),
             // Not every `row` there is a row of the sheet: `<xdr:row>` is the place
             // of a button.
-            SHEET_DATA_END => piece,
-            _ => self.in_rows(piece)?,
+            SHEET_DATA_END => token,
+            _ => self.in_rows(token)?,
         };
-        Ok(Some(piece))
+        Ok(Some(token))
     }
 
-    fn before_rows(&mut self, mut piece: Piece<'a>) -> Piece<'a> {
-        let Some(tag) = &piece.tag else { return piece };
+    fn before_rows(&mut self, mut token: Token<'a>) -> Token<'a> {
+        let Some(tag) = &token.tag else { return token };
         match (tag.local_name(), tag.is_end) {
             // The range that has cells. It is optional, and new cells can be
             // outside it.
-            ("dimension", _) => piece.xml = "",
+            ("dimension", _) => token.xml = "",
             ("col", false) => self.column_styles.extend(column_style(tag)),
             ("sheetData", false) => {
                 self.at = SHEET_DATA_START;
@@ -137,12 +137,12 @@ impl<'a> Sheet<'a> {
             }
             _ => {}
         }
-        piece
+        token
     }
 
-    fn in_rows(&mut self, mut piece: Piece<'a>) -> Result<Piece<'a>> {
-        let Some(tag) = &piece.tag else {
-            return Ok(piece);
+    fn in_rows(&mut self, mut token: Token<'a>) -> Result<Token<'a>> {
+        let Some(tag) = &token.tag else {
+            return Ok(token);
         };
         let (row, column) = self.at;
         match (tag.local_name(), tag.is_end) {
@@ -150,20 +150,20 @@ impl<'a> Sheet<'a> {
             ("row", true) => self.at = (row, ROW_END),
             ("c", false) => {
                 self.at = (row, column_number(tag, row, column)?);
-                piece = self.pieces.whole(piece)?;
+                token = self.tokens.whole_element(token)?;
             }
             ("sheetData", true) => self.at = SHEET_DATA_END,
             _ => {}
         }
-        Ok(piece)
+        Ok(token)
     }
 
     /// The XML of a cell with this value or, without a value, of a start or end
-    /// tag. An empty piece stands for one that isn't in the sheet yet.
-    fn write(&mut self, piece: Piece, at: Position, value: Option<&Value>) -> Result<String> {
-        let tag = piece.tag.unwrap_or_else(|| self.new_tag(at));
+    /// tag. An empty token stands for one that isn't in the sheet yet.
+    fn write(&mut self, token: Token, at: Position, value: Option<&Value>) -> Result<String> {
+        let tag = token.tag.unwrap_or_else(|| self.new_tag(at));
         match value {
-            Some(_) if has_formula(piece.xml)? => {
+            Some(_) if has_formula(token.xml)? => {
                 Err(format!("{} holds a formula", cell_name(at)).into())
             }
             Some(value) => Ok(with_value(&tag, value)),
@@ -200,8 +200,8 @@ impl<'a> Sheet<'a> {
 }
 
 fn has_formula(cell: &str) -> Result<bool> {
-    for piece in Pieces::new(cell) {
-        if piece?.tag.is_some_and(|tag| tag.local_name() == "f") {
+    for token in Tokens::new(cell) {
+        if token?.tag.is_some_and(|tag| tag.local_name() == "f") {
             return Ok(true);
         }
     }

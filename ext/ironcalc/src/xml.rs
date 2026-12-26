@@ -6,17 +6,17 @@ use serde::de::DeserializeOwned;
 
 pub(crate) type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// Some XML in pieces, in order: each tag, and what is between two tags. All
-/// pieces together are the XML again.
-pub(crate) struct Pieces<'a> {
+/// Cuts XML into tokens, in order: each tag, and what is between two tags. All
+/// tokens together are the XML again.
+pub(crate) struct Tokens<'a> {
     xml: &'a str,
     reader: Reader<&'a [u8]>,
     open_tags: usize,
 }
 
 #[derive(Default)]
-pub(crate) struct Piece<'a> {
-    /// The piece as it is in the XML. `<a/>` gives two pieces: a start tag with
+pub(crate) struct Token<'a> {
+    /// The token as it is in the XML. `<a/>` gives two tokens: a start tag with
     /// `<a/>` here, and an end tag with nothing here.
     pub(crate) xml: &'a str,
     pub(crate) tag: Option<Tag<'a>>,
@@ -28,11 +28,11 @@ pub(crate) struct Tag<'a> {
     pub(crate) is_end: bool,
 }
 
-impl<'a> Pieces<'a> {
+impl<'a> Tokens<'a> {
     pub(crate) fn new(xml: &'a str) -> Self {
         let mut reader = Reader::from_str(xml);
         reader.config_mut().expand_empty_elements = true;
-        Pieces {
+        Tokens {
             xml,
             reader,
             open_tags: 0,
@@ -44,20 +44,20 @@ impl<'a> Pieces<'a> {
     }
 
     /// Reads on until the end tag for this start tag, which has to be the last
-    /// piece read. Gives all of it as one piece, such as `<c><v>1</v></c>`.
-    pub(crate) fn whole(&mut self, piece: Piece<'a>) -> Result<Piece<'a>> {
-        let start = self.offset() - piece.xml.len();
-        if let Some(tag) = &piece.tag {
+    /// token read. Gives all of it as one token, such as `<c><v>1</v></c>`.
+    pub(crate) fn whole_element(&mut self, token: Token<'a>) -> Result<Token<'a>> {
+        let start = self.offset() - token.xml.len();
+        if let Some(tag) = &token.tag {
             self.reader.read_to_end(tag.content.name())?;
             self.open_tags -= 1;
         }
         let xml = &self.xml[start..self.offset()];
-        Ok(Piece { xml, ..piece })
+        Ok(Token { xml, ..token })
     }
 }
 
-impl<'a> Iterator for Pieces<'a> {
-    type Item = Result<Piece<'a>>;
+impl<'a> Iterator for Tokens<'a> {
+    type Item = Result<Token<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let start = self.offset();
@@ -80,7 +80,7 @@ impl<'a> Iterator for Pieces<'a> {
             Err(error) => return Some(Err(error.into())),
         };
         let xml = &self.xml[start..self.offset()];
-        Some(Ok(Piece { xml, tag }))
+        Some(Ok(Token { xml, tag }))
     }
 }
 

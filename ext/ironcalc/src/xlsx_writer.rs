@@ -9,7 +9,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_sheet::{write_values, Value, Values};
-use crate::xml::{Pieces, Result, Tag};
+use crate::xml::{Result, Tag, Tokens};
 
 #[derive(Deserialize)]
 pub(crate) struct Cell {
@@ -96,26 +96,26 @@ const BEFORE_CALC_PR: [&str; 3] = ["sheets", "externalReferences", "definedNames
 /// The XML of the workbook with `<calcPr fullCalcOnLoad="1"/>`, which makes
 /// Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
-    let root = Pieces::new(xml).find_map(|piece| piece.ok()?.tag);
+    let root = Tokens::new(xml).find_map(|token| token.ok()?.tag);
     let prefix = root.map_or(String::new(), |root| root.prefix().to_string());
     let mut calc_pr = None;
     let mut place = 0;
     let mut out = String::with_capacity(xml.len());
-    let mut pieces = Pieces::new(xml);
-    while let Some(piece) = pieces.next().transpose()? {
-        let name = piece.tag.as_ref().map(Tag::full_name);
+    let mut tokens = Tokens::new(xml);
+    while let Some(token) = tokens.next().transpose()? {
+        let name = token.tag.as_ref().map(Tag::full_name);
         // Settings of newer Excel versions can have the same names with another
         // prefix, such as `<x14:definedNames>`.
         match name.and_then(|name| name.strip_prefix(&prefix)) {
             Some("calcPr") => {
                 place = out.len();
-                calc_pr = pieces.whole(piece)?.tag;
+                calc_pr = tokens.whole_element(token)?.tag;
             }
             Some(name) if BEFORE_CALC_PR.contains(&name) => {
-                out += piece.xml;
+                out += token.xml;
                 place = out.len();
             }
-            _ => out += piece.xml,
+            _ => out += token.xml,
         }
     }
     let tag = calc_pr.unwrap_or_else(|| Tag::start(prefix + "calcPr"));
