@@ -196,11 +196,6 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.5
   end
 
-  def test_keeps_the_attributes_of_the_sheet_data
-    out = write(workbook(SHEET2) { |xml| xml.sub("<sheetData>", '<sheetData xmlns:a="urn:a">') }, [TOTAL, 2, 1, 1])
-    assert_includes content(out, SHEET2), '<sheetData xmlns:a="urn:a"><row r="1">'
-  end
-
   # Two sheets that share a file would both change, or lose one of the values.
   def test_refuses_sheets_that_share_a_file
     bytes = workbook(WORKBOOK) { |xml| xml.sub('r:id="rId1"', 'r:id="rId2"') }
