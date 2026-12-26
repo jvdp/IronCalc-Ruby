@@ -182,7 +182,9 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_refuses "there is no cell at row 0, column 1", workbook, [INPUT, 0, 1, 5]
     assert_refuses "there is no cell at row 1, column 16385", workbook, [INPUT, 1, 16_385, 5]
     assert_refuses "a cell can't hold NaN", workbook, [INPUT, 3, 2, Float::NAN]
-    assert_refuses "a value must be a number, a String, true, false or nil", workbook, [INPUT, 3, 2, [1]]
+    [[1], Time.now, 1r, 2**70].each do |value|
+      assert_refuses "a value must be a number, a String, true, false or nil", workbook, [INPUT, 3, 2, value]
+    end
   end
 
   def test_refuses_a_file_it_cannot_write_to

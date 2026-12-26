@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Write};
 
-use serde::Deserialize;
+use serde::de::Error;
+use serde::{Deserialize, Deserializer};
 use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -14,7 +15,14 @@ pub(crate) struct Cell {
     sheet: usize,
     row: i32,
     column: i32,
+    #[serde(deserialize_with = "read_value")]
     value: Value,
+}
+
+/// As serde does it, but with one message for whatever isn't a value.
+fn read_value<'de, D: Deserializer<'de>>(value: D) -> Result<Value, D::Error> {
+    let message = "a value must be a number, a String, true, false or nil";
+    Value::deserialize(value).map_err(|_| D::Error::custom(message))
 }
 
 /// The xlsx with these values in it. Everything else stays as it is, except for

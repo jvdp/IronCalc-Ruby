@@ -8,10 +8,7 @@ use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 use crate::xml::{Piece, Pieces, Result, Tag};
 
 #[derive(Deserialize)]
-#[serde(
-    untagged,
-    expecting = "a value must be a number, a String, true, false or nil"
-)]
+#[serde(untagged)]
 pub(crate) enum Value {
     Blank,
     Bool(bool),
