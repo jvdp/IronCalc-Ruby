@@ -44,10 +44,8 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
         let xml = write_values(&xml, values).map_err(|e| format!("{}: {e}", sheet.name))?;
         changed.insert(sheet.file.as_str(), xml);
     }
-    if !changed.is_empty() {
-        let xml = read(&mut archive, WORKBOOK)?;
-        changed.insert(WORKBOOK, recalculate_on_load(&xml)?);
-    }
+    let xml = read(&mut archive, WORKBOOK)?;
+    changed.insert(WORKBOOK, recalculate_on_load(&xml)?);
     replace_files(archive, &changed)
 }
 
