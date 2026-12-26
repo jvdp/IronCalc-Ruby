@@ -101,7 +101,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
   - `model.rs` — `IronCalc::Model`, the raw API, plus shared conversions (`to_ruby` / `from_ruby` for serde structs, colors, defined names).
   - `user_model.rs` — `IronCalc::UserModel`, the user API.
   - `error.rs` — `IronCalc::Error` exception (`Lazy<ExceptionClass>`), via `workbook_error`.
-  - `gvl.rs` — `call_without_gvl`, which the load functions run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
+  - `gvl.rs` — `call_without_gvl`, which the load functions, `inspect_xlsx` and `write_xlsx_values` run in so other Ruby threads keep running. Evaluating and saving hold the lock: they use a model another thread could change.
   - `xlsx_package.rs` — `inspect_xlsx`: the files and sheets in an xlsx, read without the engine.
   - `xlsx_writer.rs` — `write_xlsx_values`: copies the xlsx with the changed sheets in it.
   - `xlsx_sheet.rs` — writes values into the XML of one sheet.

@@ -82,7 +82,7 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_equal '<c r="E5"><v>4</v></c>', cell(out, SHEET2, "E5"), "its row has a style that isn't applied"
   end
 
-  # Value metadata, such as an error's, belongs to the value it came with.
+  # `vm` says more about the old value, such as which error the #VALUE! stands for.
   def test_replaces_formatted_text_and_a_value_with_metadata
     rich = '<is><r><rPr><rFont val="Calibri"/><family val="2"/></rPr><t>rich</t></r></is>'
     bytes = workbook(SHEET2) do |xml|
@@ -160,6 +160,7 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_includes content(out, SHEET2), '<row><c/><c><v>10</v></c><c r="C1"><v>11</v></c></row><row r="3"><c r="A3"><v>12</v></c></row><row r="4"/><row><c><v>13</v></c></row>'
   end
 
+  # The place of a button, after the rows, has its own <xdr:row> and <xdr:col>.
   def test_a_form_control
     anchor = '<controls><control name="a" shapeId="1"><anchor><from><xdr:col xmlns:xdr="d">1</xdr:col><xdr:row xmlns:xdr="d">1</xdr:row></from></anchor></control></controls>'
     bytes = workbook(SHEET2) { |xml| xml.sub("</worksheet>", "#{anchor}</worksheet>") }
@@ -240,8 +241,8 @@ class WriteXlsxValuesTest < Minitest::Test
     assert_operator written, :>, 200
   end
 
-  # Three cells that hold a number or text, one at the end of a row, and one in a
-  # new row, each as [sheet, row, column].
+  # Three cells that hold a number or text, a new one after the end of a row, and
+  # one in a new row, each as [sheet, row, column].
   def cells_to_write(bytes, model)
     covered = covered_cells(bytes, model)
     filled = cells_without_formula(model).select { %i[number text].include?(model.get_cell_type(*_1)) } - covered

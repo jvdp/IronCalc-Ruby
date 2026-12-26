@@ -208,10 +208,11 @@ module IronCalc
   #   @param cells [Array<Hash>] +{sheet:, row:, column:, value:}+. +sheet+ is
   #     the position in the +sheets+ of {.inspect_xlsx}, from 0; rows and columns
   #     count from 1. The value is a number, text, a boolean, or nil to clear the
-  #     cell; a date is Excel's number for it, such as 46023 for 2026-01-01.
+  #     cell. Text stays text, also <tt>"=1+1"</tt>. A date is Excel's number for it,
+  #     such as 46023 for 2026-01-01.
   #   @return [String] the content of the new xlsx file
-  #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, or if
-  #     the file can't be written to
+  #   @raise [IronCalc::Error] if a cell holds a formula or doesn't exist, if a
+  #     number is infinite or NaN, or if the file is damaged or encrypted
 
   # @!method parse_reference_a1(reference)
   #   @!scope class

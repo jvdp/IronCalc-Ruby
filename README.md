@@ -178,7 +178,8 @@ unpack to more than fits in memory.
 
 Saving builds a new file from what IronCalc knows, so charts, pictures and data
 validation in a file you didn't make are lost. To keep them, fill in the values
-with `write_xlsx_values`. It copies the original file and puts them in:
+with `write_xlsx_values`. It copies the original file and puts them in, here 250
+in cell B3 of the first sheet:
 
 ```ruby
 xlsx_bytes = File.binread("in.xlsx")

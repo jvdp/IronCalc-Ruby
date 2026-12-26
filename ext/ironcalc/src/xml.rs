@@ -6,7 +6,8 @@ use serde::de::DeserializeOwned;
 
 pub(crate) type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// Some XML in pieces, in order: each tag, and what is between two tags.
+/// Some XML in pieces, in order: each tag, and what is between two tags. All
+/// pieces together are the XML again.
 pub(crate) struct Pieces<'a> {
     xml: &'a str,
     reader: Reader<&'a [u8]>,
@@ -15,8 +16,8 @@ pub(crate) struct Pieces<'a> {
 
 #[derive(Default)]
 pub(crate) struct Piece<'a> {
-    /// The piece as it is in the XML. `<a/>` comes with the start tag, and is
-    /// followed by an empty end tag.
+    /// The piece as it is in the XML. `<a/>` gives two pieces: a start tag with
+    /// `<a/>` here, and an end tag with nothing here.
     pub(crate) xml: &'a str,
     pub(crate) tag: Option<Tag<'a>>,
 }
@@ -42,8 +43,8 @@ impl<'a> Pieces<'a> {
         self.reader.buffer_position() as usize
     }
 
-    /// Reads on until the end of the element that starts with this piece, and
-    /// gives all of it as one piece.
+    /// Reads on until the end tag for this start tag, which has to be the last
+    /// piece read. Gives all of it as one piece, such as `<c><v>1</v></c>`.
     pub(crate) fn whole(&mut self, piece: Piece<'a>) -> Result<Piece<'a>> {
         let start = self.offset() - piece.xml.len();
         if let Some(tag) = &piece.tag {
@@ -84,7 +85,8 @@ impl<'a> Iterator for Pieces<'a> {
 }
 
 impl Tag<'_> {
-    /// A start tag that isn't in the XML yet, from its name and attributes.
+    /// A start tag that isn't in the XML yet, from its name and attributes, such
+    /// as `row r="5"`.
     pub(crate) fn start(content: String) -> Tag<'static> {
         let name_length = content.find(' ').unwrap_or(content.len());
         let content = BytesStart::from_content(content, name_length);
@@ -107,8 +109,8 @@ impl Tag<'_> {
         self.content.local_name().into_inner()
     }
 
-    /// The prefix with its colon. Some programs write one before every tag, such
-    /// as `<x:row>`.
+    /// The prefix with its colon, such as `x:` for `<x:row>`. Some programs write
+    /// one before every tag.
     pub(crate) fn prefix(&self) -> &str {
         let prefix = self.full_name().strip_suffix(self.local_name());
         prefix.unwrap_or_default()
@@ -121,6 +123,7 @@ impl Tag<'_> {
         T::deserialize(attributes.into_map_access(XmlVersion::Implicit1_0, ""))
     }
 
+    /// The value as it is in the XML, so with `&amp;` for `&`.
     pub(crate) fn attribute(&self, name: &str) -> Option<String> {
         let attribute = self.content.try_get_attribute(name).ok()??;
         Some(attribute.value.into_owned())
@@ -131,12 +134,14 @@ impl Tag<'_> {
         value.is_some_and(|value| value == "1" || value == "true")
     }
 
-    /// The name and the attributes, without some of these.
+    /// The name and the attributes, except the dropped ones.
     pub(crate) fn without(&self, dropped: &[&str]) -> String {
-        // Checking for duplicates takes very long on a tag with many of them.
+        // Checking for duplicates can take seconds on a tag with thousands of
+        // attributes that repeat.
         let mut attributes = self.content.attributes();
         let kept = attributes.with_checks(false).flatten();
         let kept = kept.filter(|a| !dropped.contains(&a.key.0));
+        // A value in single quotes can hold a double quote.
         let kept = kept.map(|a| format!(r#" {}="{}""#, a.key.0, a.value.replace('"', "&quot;")));
         self.full_name().to_string() + &kept.collect::<String>()
     }

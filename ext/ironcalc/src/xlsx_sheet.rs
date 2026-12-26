@@ -19,12 +19,13 @@ pub(crate) enum Value {
     Text(String),
 }
 
-/// A row and a column. The start and the end of a row count as its first and
-/// last column, so that everything in a sheet has a place in one order.
+/// A row and a column, which put everything in a sheet in one order:
+/// `<row r="5">` is at (5, 0), its cells at (5, 1) and on, and its `</row>` at
+/// (5, `ROW_END`).
 type Position = (i32, i32);
 const ROW_START: i32 = 0;
 const ROW_END: i32 = i32::MAX;
-/// The place of what comes before the rows, and where the rows start and end.
+/// The place of everything before `<sheetData>`, the tag around all rows.
 const TOP: Position = (0, 0);
 const SHEET_DATA_START: Position = (0, 1);
 const SHEET_DATA_END: Position = (i32::MAX, ROW_END);
@@ -51,7 +52,8 @@ pub(crate) type Values<'a> = BTreeMap<(i32, i32), &'a Value>;
 /// type of the value.
 ///
 /// This merges two streams in the order of the sheet: the pieces there are, and
-/// the values. A piece with the same place as a value is changed.
+/// the values. A value at the place of a piece changes that piece; a value
+/// between two pieces gets a new one.
 pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     let mut sheet = Sheet::new(xml);
     let mut values = with_rows(values).into_iter().peekable();
@@ -71,8 +73,8 @@ pub(crate) fn write_values(xml: &str, values: Values) -> Result<String> {
     }
 }
 
-/// The values, with what has to be opened and closed around them: their rows,
-/// and all rows together. That has no value.
+/// The values, and the start and end tags around them, of their rows and of
+/// `<sheetData>`. A tag has `None` as its value.
 fn with_rows(values: Values<'_>) -> BTreeMap<Position, Option<&Value>> {
     let mut all = BTreeMap::new();
     for ((row, column), value) in values {
@@ -95,6 +97,7 @@ struct Sheet<'a> {
     prefix: String,
     /// The columns that each `<col>` is about, and their style.
     column_styles: Vec<(RangeInclusive<i32>, String)>,
+    /// The style for new cells in the row that is being written.
     row_style: Option<String>,
 }
 
@@ -116,7 +119,8 @@ impl<'a> Sheet<'a> {
         };
         let piece = match self.at {
             TOP => self.before_rows(piece),
-            // Other things there can have tags with the same names.
+            // Not every `row` there is a row of the sheet: `<xdr:row>` is the place
+            // of a button.
             SHEET_DATA_END => piece,
             _ => self.in_rows(piece)?,
         };
@@ -126,7 +130,8 @@ impl<'a> Sheet<'a> {
     fn before_rows(&mut self, mut piece: Piece<'a>) -> Piece<'a> {
         let Some(tag) = &piece.tag else { return piece };
         match (tag.local_name(), tag.is_end) {
-            // It is optional, and new cells can be outside it.
+            // The range that has cells. It is optional, and new cells can be
+            // outside it.
             ("dimension", _) => piece.xml = "",
             ("col", false) => self.column_styles.extend(column_style(tag)),
             ("sheetData", false) => {
@@ -156,8 +161,8 @@ impl<'a> Sheet<'a> {
         Ok(piece)
     }
 
-    /// The XML for a start tag, an end tag or a cell, from the one there is. An
-    /// empty piece gets a new tag.
+    /// The XML of a cell with this value or, without a value, of a start or end
+    /// tag. An empty piece stands for one that isn't in the sheet yet.
     fn write(&mut self, piece: Piece, at: Position, value: Option<&Value>) -> Result<String> {
         let tag = piece.tag.unwrap_or_else(|| self.new_tag(at));
         match value {
@@ -170,15 +175,18 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// The start tag of a row or of all rows, also if it was `<row/>`.
+    /// The start tag of a row or of `<sheetData>`. `<row/>` becomes `<row>`, as
+    /// cells and a `</row>` follow.
     fn open(&mut self, tag: &Tag) -> String {
         // The style of a row only applies with `customFormat`.
         let style = tag.attribute("s").filter(|_| tag.is_true("customFormat"));
         self.row_style = style;
-        // `spans` is optional too, and new cells can be outside it.
+        // `spans` says which columns have cells. It is optional, and new cells
+        // can be outside it.
         format!("<{}>", tag.without(&["spans"]))
     }
 
+    /// Never for `<sheetData>`: no value is written to a sheet without one.
     fn new_tag(&self, at: Position) -> Tag<'static> {
         let p = &self.prefix;
         match at {
@@ -245,9 +253,10 @@ fn with_value(cell: &Tag, value: &Value) -> String {
     let (kind, content) = match value {
         Value::Blank => return format!("<{tag}/>"),
         Value::Bool(value) => (r#" t="b""#, plain(if *value { "1" } else { "0" })),
-        // `{value}` would write all the zeros of 1e300.
+        // `{value}` would write all the zeros of 1e300. `{value:?}` doesn't,
+        // but writes 250 as `250.0`.
         Value::Number(value) => ("", plain(format!("{value:?}").trim_end_matches(".0"))),
-        // The engine doesn't decode text of the type `inlineStr`.
+        // The engine decodes `_x0007_` in a `str`, but not in an `inlineStr`.
         Value::Text(text) if encode(text) != *text => {
             (r#" t="str""#, plain(&partial_escape(encode(text))))
         }

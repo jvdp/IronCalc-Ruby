@@ -17,8 +17,9 @@ pub(crate) struct Cell {
     value: Value,
 }
 
-/// The xlsx with these values in it. Everything else stays as it is, except
-/// that Excel recalculates the workbook when it opens it.
+/// The xlsx with these values in it. Everything else stays as it is, except for
+/// `<dimension>` and `spans` in a changed sheet, and a setting that makes Excel
+/// recalculate the workbook when it opens it.
 pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     let inspection = inspect(package)?;
     if let Some(problem) = inspection.problems.into_iter().next() {
@@ -71,6 +72,7 @@ fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Resul
     for index in 0..archive.len() {
         let file = archive.by_index_raw(index)?;
         let name = file.name()?.into_owned();
+        // The copy would lose the mark that says it is encrypted.
         if file.encrypted() {
             return Err(format!("{name} is encrypted").into());
         }
@@ -87,7 +89,8 @@ fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Resul
     Ok(writer.finish()?.into_inner())
 }
 
-/// The tags that have to come before `<calcPr>` in a workbook.
+/// The tags in a workbook have a fixed order: `<calcPr>` comes right after the
+/// last of these. `<sheets>` is always there, so tags before it don't matter.
 const BEFORE_CALC_PR: [&str; 4] = [
     "sheets",
     "functionGroups",
@@ -95,7 +98,8 @@ const BEFORE_CALC_PR: [&str; 4] = [
     "definedNames",
 ];
 
-/// The XML of the workbook with the setting that makes Excel recalculate.
+/// The XML of the workbook with `<calcPr fullCalcOnLoad="1"/>`, which makes
+/// Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
     let prefix = root_prefix(xml)?;
     let mut calc_pr = None;
@@ -104,7 +108,8 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
     let mut pieces = Pieces::new(xml);
     while let Some(piece) = pieces.next().transpose()? {
         let name = piece.tag.as_ref().map(Tag::full_name);
-        // An extension can have tags with these names, but with another prefix.
+        // Settings of newer Excel versions can have the same names with another
+        // prefix, such as `<x14:definedNames>`.
         match name.and_then(|name| name.strip_prefix(&prefix)) {
             Some("calcPr") => {
                 place = out.len();
