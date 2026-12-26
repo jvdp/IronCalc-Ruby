@@ -1,30 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Write};
 
-use serde::de::Error;
-use serde::{Deserialize, Deserializer};
 use xlsx::base::expressions::utils::{is_valid_column_number, is_valid_row};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
-use crate::xlsx_sheet::{write_values, Value, Values};
+use crate::xlsx_sheet::{write_values, Cell, Value};
 use crate::xml::{Result, Tag, Tokens};
-
-#[derive(Deserialize)]
-pub(crate) struct Cell {
-    sheet: usize,
-    row: i32,
-    column: i32,
-    #[serde(deserialize_with = "read_value")]
-    value: Value,
-}
-
-/// As serde does it, but with one message for whatever isn't a value.
-fn read_value<'de, D: Deserializer<'de>>(value: D) -> Result<Value, D::Error> {
-    let message = "a value must be a number, a String, true, false or nil";
-    Value::deserialize(value).map_err(|_| D::Error::custom(message))
-}
 
 /// The xlsx with these values in it. Everything else stays as it is, except for
 /// `<dimension>` in a changed sheet, and a setting that makes Excel recalculate
@@ -34,14 +17,14 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     if let Some(problem) = inspection.problems.into_iter().next() {
         return Err(problem.into());
     }
-    let sheets = values_by_sheet(cells)?;
+    let sheets = by_sheet(cells)?;
     let mut archive = ZipArchive::new(Cursor::new(package))?;
     let mut changed = HashMap::new();
-    for (index, values) in sheets {
+    for (index, cells) in sheets {
         let sheet = inspection.sheets.get(index);
         let sheet = sheet.ok_or_else(|| format!("there is no sheet {index}"))?;
         let xml = read(&mut archive, &sheet.file)?;
-        let xml = write_values(&xml, values).map_err(|e| format!("{}: {e}", sheet.name))?;
+        let xml = write_values(&xml, &cells).map_err(|e| format!("{}: {e}", sheet.name))?;
         changed.insert(sheet.file.as_str(), xml);
     }
     let xml = read(&mut archive, WORKBOOK)?;
@@ -49,13 +32,11 @@ pub(crate) fn write(package: &[u8], cells: &[Cell]) -> Result<Vec<u8>> {
     replace_files(archive, &changed)
 }
 
-/// Of two values for the same cell, the last one counts.
-fn values_by_sheet(cells: &[Cell]) -> Result<BTreeMap<usize, Values<'_>>> {
-    let mut sheets: BTreeMap<usize, Values> = BTreeMap::new();
+fn by_sheet(cells: &[Cell]) -> Result<BTreeMap<usize, Vec<&Cell>>> {
+    let mut sheets: BTreeMap<usize, Vec<&Cell>> = BTreeMap::new();
     for cell in cells {
         check(cell)?;
-        let values = sheets.entry(cell.sheet).or_default();
-        values.insert((cell.row, cell.column), &cell.value);
+        sheets.entry(cell.sheet).or_default().push(cell);
     }
     Ok(sheets)
 }
@@ -118,8 +99,8 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
             _ => out += token.xml,
         }
     }
-    let tag = calc_pr.unwrap_or_else(|| Tag::start(prefix + "calcPr"));
-    let tag = tag.without(&["fullCalcOnLoad"]);
-    out.insert_str(place, &format!(r#"<{tag} fullCalcOnLoad="1"/>"#));
+    let calc_pr = calc_pr.unwrap_or_else(|| Tag::start(prefix + "calcPr"));
+    let calc_pr = calc_pr.without(&["fullCalcOnLoad"]);
+    out.insert_str(place, &calc_pr.with("fullCalcOnLoad", "1").empty());
     Ok(out)
 }

@@ -1,5 +1,7 @@
 use std::error::Error;
+use std::fmt::{self, Display, Formatter};
 
+use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{DeError, Reader, XmlVersion};
 use serde::de::DeserializeOwned;
@@ -84,12 +86,9 @@ impl<'a> Iterator for Tokens<'a> {
     }
 }
 
-impl Tag<'_> {
-    /// A start tag that isn't in the XML yet, from its name and attributes, such
-    /// as `row r="5"`.
-    pub(crate) fn start(content: String) -> Tag<'static> {
-        let name_length = content.find(' ').unwrap_or(content.len());
-        let content = BytesStart::from_content(content, name_length);
+impl<'a> Tag<'a> {
+    pub(crate) fn start(name: String) -> Tag<'static> {
+        let content = BytesStart::new(name);
         let is_end = false;
         Tag { content, is_end }
     }
@@ -98,6 +97,11 @@ impl Tag<'_> {
         let content = BytesStart::new(name);
         let is_end = true;
         Tag { content, is_end }
+    }
+
+    pub(crate) fn with(mut self, attribute: &str, value: &str) -> Self {
+        self.content.push_attribute((attribute, value));
+        self
     }
 
     pub(crate) fn full_name(&self) -> &str {
@@ -129,15 +133,32 @@ impl Tag<'_> {
         Some(attribute.value.into_owned())
     }
 
-    /// The name and the attributes, except the dropped ones.
-    pub(crate) fn without(&self, dropped: &[&str]) -> String {
+    pub(crate) fn without(&self, dropped: &[&str]) -> Tag<'static> {
         // Checking for duplicates can take seconds on a tag with thousands of
         // attributes that repeat.
         let mut attributes = self.content.attributes();
         let kept = attributes.with_checks(false).flatten();
-        let kept = kept.filter(|a| !dropped.contains(&a.key.0));
+        let kept = kept.filter(|attribute| !dropped.contains(&attribute.key.0));
         // A value in single quotes can hold a double quote.
-        let kept = kept.map(|a| format!(r#" {}="{}""#, a.key.0, a.value.replace('"', "&quot;")));
-        self.full_name().to_string() + &kept.collect::<String>()
+        let kept = kept.map(|Attribute { key, value }| {
+            let value = value.replace('"', "&quot;").into();
+            Attribute { key, value }
+        });
+        let mut tag = Tag::start(self.full_name().to_string());
+        tag.content.extend_attributes(kept);
+        tag
+    }
+
+    /// The tag of an element with nothing in it, such as `<c r="A1"/>`.
+    pub(crate) fn empty(&self) -> String {
+        format!("<{}/>", &*self.content)
+    }
+}
+
+/// Writes `<row r="5">` or `</row>`.
+impl Display for Tag<'_> {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let slash = if self.is_end { "/" } else { "" };
+        write!(f, "<{slash}{}>", &*self.content)
     }
 }

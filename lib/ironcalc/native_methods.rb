@@ -189,8 +189,8 @@ module IronCalc
   # @!method write_xlsx_values(xlsx_bytes, cells)
   #   @!scope class
   #   Writes values into an xlsx file and keeps everything else in it, such as
-  #   charts, pictures and data validation. Use it to fill in a file you didn't
-  #   make: saving a {Model} keeps only what IronCalc knows.
+  #   charts, pictures and data validation. Use it to edit a file IronCalc didn't
+  #   create, without removing any unsupported contents.
   #
   #     xlsx_bytes = File.binread("in.xlsx")
   #     xlsx_bytes = IronCalc.write_xlsx_values(xlsx_bytes, [

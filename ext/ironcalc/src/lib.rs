@@ -231,7 +231,7 @@ fn inspect_xlsx(xlsx_bytes: Bytes) -> Result<magnus::Value, Error> {
 }
 
 fn write_xlsx_values(ruby: &Ruby, xlsx_bytes: Bytes, cells: magnus::Value) -> Result<RString, Error> {
-    let cells: Vec<xlsx_writer::Cell> = from_ruby(cells)?;
+    let cells: Vec<xlsx_sheet::Cell> = from_ruby(cells)?;
     let write = move || xlsx_writer::write(&xlsx_bytes, &cells).map_err(|e| e.to_string());
     let xlsx = call_without_gvl(write)?.map_err(workbook_error)?;
     Ok(ruby.str_from_slice(&xlsx))
