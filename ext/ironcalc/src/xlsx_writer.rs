@@ -7,7 +7,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_sheet::{write_values, Value, Values};
-use crate::xml::{Pieces, Result};
+use crate::xml::{Pieces, Result, Tag};
 
 #[derive(Deserialize)]
 pub(crate) struct Cell {
@@ -97,35 +97,37 @@ const BEFORE_CALC_PR: [&str; 4] = [
 
 /// The XML of the workbook with the setting that makes Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
-    let mut at = 0;
-    let mut place = 0..0;
+    let prefix = root_prefix(xml)?;
     let mut calc_pr = None;
-    let mut prefix = None;
-    for piece in Pieces::new(xml) {
-        let piece = piece?;
-        let start = at;
-        at += piece.xml.len();
-        let Some(tag) = piece.tag else { continue };
-        let prefix = prefix.get_or_insert_with(|| tag.prefix().to_string());
+    let mut place = 0;
+    let mut out = String::with_capacity(xml.len());
+    let mut pieces = Pieces::new(xml);
+    while let Some(piece) = pieces.next().transpose()? {
+        let name = piece.tag.as_ref().map(Tag::full_name);
         // An extension can have tags with these names, but with another prefix.
-        if tag.prefix() != prefix {
-            continue;
-        }
-        match (tag.local_name(), tag.is_end) {
-            ("calcPr", false) => {
-                place = start..at;
-                calc_pr = Some(tag.without(&["fullCalcOnLoad"]));
+        match name.and_then(|name| name.strip_prefix(&prefix)) {
+            Some("calcPr") => {
+                place = out.len();
+                calc_pr = pieces.whole(piece)?.tag;
             }
-            ("calcPr", true) => place.end = at,
-            (name, true) if calc_pr.is_none() && BEFORE_CALC_PR.contains(&name) => place = at..at,
-            _ => {}
+            Some(name) if BEFORE_CALC_PR.contains(&name) => {
+                out += piece.xml;
+                place = out.len();
+            }
+            _ => out += piece.xml,
         }
     }
-    let tag = calc_pr.unwrap_or(prefix.unwrap_or_default() + "calcPr");
-    let calc_pr = format!(r#"<{tag} fullCalcOnLoad="1"/>"#);
-    Ok(format!(
-        "{}{calc_pr}{}",
-        &xml[..place.start],
-        &xml[place.end..]
-    ))
+    let tag = calc_pr.unwrap_or_else(|| Tag::start(prefix + "calcPr"));
+    let tag = tag.without(&["fullCalcOnLoad"]);
+    out.insert_str(place, &format!(r#"<{tag} fullCalcOnLoad="1"/>"#));
+    Ok(out)
+}
+
+fn root_prefix(xml: &str) -> Result<String> {
+    for piece in Pieces::new(xml) {
+        if let Some(root) = piece?.tag {
+            return Ok(root.prefix().to_string());
+        }
+    }
+    Ok(String::new())
 }
