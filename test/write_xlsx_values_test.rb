@@ -104,7 +104,7 @@ class WriteXlsxValuesTest < Minitest::Test
 
   def test_keeps_everything_else
     [false, true].each do |descriptors|
-      before = XlsxBuilder.zip(XlsxBuilder.parts, descriptors: descriptors, comment: "kept")
+      before = XlsxBuilder.zip(XlsxBuilder.parts, descriptors: descriptors)
       out = write(before, [INPUT, 3, 2, 250])
       old, new = [before, out].map { XlsxBuilder.entries(_1) }
       assert_equal old.keys, new.keys
@@ -114,7 +114,6 @@ class WriteXlsxValuesTest < Minitest::Test
         .sub('<row r="3" spans="1:4">', '<row r="3">')
         .sub('<c r="B3" s="1"/>', '<c r="B3" s="1"><v>250</v></c>')
       assert_equal expected, content(out, SHEET1)
-      assert out.end_with?("kept"), "the comment of the zip"
     end
   end
 

@@ -157,7 +157,7 @@ module XlsxBuilder
   # A zip of `parts`: images stored, the rest deflated. With `descriptors`, the
   # checksum and sizes of a file come after its data, as in a zip that is written
   # while it is being compressed.
-  def zip(parts, descriptors: false, comment: "")
+  def zip(parts, descriptors: false)
     out = +"".b
     central = +"".b
     parts.each do |name, content|
@@ -177,7 +177,7 @@ module XlsxBuilder
     end
     cd_offset = out.bytesize
     out << central
-    out << [0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, cd_offset, comment.bytesize].pack("VvvvvVVv") << comment.b
+    out << [0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, cd_offset, 0].pack("VvvvvVVv")
   end
 
   # The zip with the inflated size of the workbook rels declared as 2^62, in a

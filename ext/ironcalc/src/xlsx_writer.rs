@@ -76,7 +76,6 @@ fn check(cell: &Cell) -> Result<()> {
 
 fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Result<Vec<u8>> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    writer.set_raw_comment(archive.comment().into())?;
     for index in 0..archive.len() {
         let file = archive.by_index_raw(index)?;
         let name = file.name()?.into_owned();
