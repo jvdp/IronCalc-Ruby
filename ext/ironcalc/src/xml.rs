@@ -16,19 +16,21 @@ pub(crate) struct Tokens<'a> {
     open_tags: usize,
 }
 
-#[derive(Default)]
 pub(crate) struct Token<'a> {
     /// The token as it is in the XML. `<a/>` gives two tokens: a start tag with
     /// `<a/>` here, and an end tag with nothing here.
     pub(crate) xml: &'a str,
-    pub(crate) tag: Option<Tag<'a>>,
+    pub(crate) kind: Kind<'a>,
 }
 
-pub(crate) struct Tag<'a> {
-    /// The name and the attributes. An end tag has only a name.
-    content: BytesStart<'a>,
-    pub(crate) is_end: bool,
+pub(crate) enum Kind<'a> {
+    Start(Tag<'a>),
+    End(Tag<'a>),
+    Other,
 }
+
+/// What is in a tag: its name and, in a start tag, the attributes.
+pub(crate) struct Tag<'a>(BytesStart<'a>);
 
 impl<'a> Tokens<'a> {
     pub(crate) fn new(xml: &'a str) -> Self {
@@ -49,8 +51,8 @@ impl<'a> Tokens<'a> {
     /// token read. Gives all of it as one token, such as `<c><v>1</v></c>`.
     pub(crate) fn whole_element(&mut self, token: Token<'a>) -> Result<Token<'a>> {
         let start = self.offset() - token.xml.len();
-        if let Some(tag) = &token.tag {
-            self.reader.read_to_end(tag.content.name())?;
+        if let Kind::Start(tag) = &token.kind {
+            self.reader.read_to_end(tag.0.name())?;
             self.open_tags -= 1;
         }
         let xml = &self.xml[start..self.offset()];
@@ -63,54 +65,45 @@ impl<'a> Iterator for Tokens<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let start = self.offset();
-        let tag = match self.reader.read_event() {
+        let kind = match self.reader.read_event() {
             Ok(Event::Eof) if self.open_tags > 0 => {
                 self.open_tags = 0;
                 return Some(Err("a tag isn't closed".into()));
             }
             Ok(Event::Eof) => return None,
-            Ok(Event::Start(content)) => {
+            Ok(Event::Start(tag)) => {
                 self.open_tags += 1;
-                let is_end = false;
-                Some(Tag { content, is_end })
+                Kind::Start(Tag(tag))
             }
             Ok(Event::End(tag)) => {
                 self.open_tags -= 1;
-                Some(Tag::end(tag.name().0.to_string()))
+                Kind::End(Tag::new(tag.name().0.to_string()))
             }
-            Ok(_) => None,
+            Ok(_) => Kind::Other,
             Err(error) => return Some(Err(error.into())),
         };
         let xml = &self.xml[start..self.offset()];
-        Some(Ok(Token { xml, tag }))
+        Some(Ok(Token { xml, kind }))
     }
 }
 
 impl<'a> Tag<'a> {
-    pub(crate) fn start(name: String) -> Tag<'static> {
-        let content = BytesStart::new(name);
-        let is_end = false;
-        Tag { content, is_end }
-    }
-
-    pub(crate) fn end(name: String) -> Tag<'static> {
-        let content = BytesStart::new(name);
-        let is_end = true;
-        Tag { content, is_end }
+    pub(crate) fn new(name: String) -> Tag<'static> {
+        Tag(BytesStart::new(name))
     }
 
     pub(crate) fn with(mut self, attribute: &str, value: &str) -> Self {
-        self.content.push_attribute((attribute, value));
+        self.0.push_attribute((attribute, value));
         self
     }
 
     pub(crate) fn full_name(&self) -> &str {
-        self.content.name().0
+        self.0.name().0
     }
 
     /// The name without its prefix, such as `sheet` for `<x:sheet>`.
     pub(crate) fn local_name(&self) -> &str {
-        self.content.local_name().into_inner()
+        self.0.local_name().into_inner()
     }
 
     /// The prefix with its colon, such as `x:` for `<x:row>`. Some programs write
@@ -123,20 +116,20 @@ impl<'a> Tag<'a> {
     /// The attributes as a struct. Its fields have the names without their
     /// prefix, such as `id` for `r:id`.
     pub(crate) fn attributes<T: DeserializeOwned>(&self) -> Result<T, DeError> {
-        let attributes = self.content.attributes();
+        let attributes = self.0.attributes();
         T::deserialize(attributes.into_map_access(XmlVersion::Implicit1_0, ""))
     }
 
     /// The value as it is in the XML, so with `&amp;` for `&`.
     pub(crate) fn attribute(&self, name: &str) -> Option<String> {
-        let attribute = self.content.try_get_attribute(name).ok()??;
+        let attribute = self.0.try_get_attribute(name).ok()??;
         Some(attribute.value.into_owned())
     }
 
     pub(crate) fn without(&self, dropped: &[&str]) -> Tag<'static> {
         // Checking for duplicates can take seconds on a tag with thousands of
         // attributes that repeat.
-        let mut attributes = self.content.attributes();
+        let mut attributes = self.0.attributes();
         let kept = attributes.with_checks(false).flatten();
         let kept = kept.filter(|attribute| !dropped.contains(&attribute.key.0));
         // A value in single quotes can hold a double quote.
@@ -144,21 +137,15 @@ impl<'a> Tag<'a> {
             let value = value.replace('"', "&quot;").into();
             Attribute { key, value }
         });
-        let mut tag = Tag::start(self.full_name().to_string());
-        tag.content.extend_attributes(kept);
+        let mut tag = Tag::new(self.full_name().to_string());
+        tag.0.extend_attributes(kept);
         tag
-    }
-
-    /// The tag of an element with nothing in it, such as `<c r="A1"/>`.
-    pub(crate) fn empty(&self) -> String {
-        format!("<{}/>", &*self.content)
     }
 }
 
-/// Writes `<row r="5">` or `</row>`.
+/// Without the brackets, so for `<{tag}>`, `</{tag}>` or `<{tag}/>`.
 impl Display for Tag<'_> {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        let slash = if self.is_end { "/" } else { "" };
-        write!(f, "<{slash}{}>", &*self.content)
+        f.write_str(&self.0)
     }
 }

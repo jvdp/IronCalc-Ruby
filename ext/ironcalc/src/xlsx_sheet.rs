@@ -6,7 +6,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use crate::xml::{Result, Tag, Token, Tokens};
+use crate::xml::{Kind, Result, Tag, Token, Tokens};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -75,10 +75,10 @@ pub(crate) fn write_values(xml: &str, cells: &[&Cell]) -> Result<String> {
     let mut out = String::with_capacity(xml.len());
     while let Some(token) = sheet.read()? {
         while let Some((at, cell)) = to_write.next_if(|(at, _)| *at < sheet.at) {
-            out += &sheet.write(Token::default(), at, cell)?;
+            out += &sheet.write(None, at, cell)?;
         }
         match to_write.next_if(|(at, _)| *at == sheet.at) {
-            Some((at, cell)) => out += &sheet.write(token, at, cell)?,
+            Some((at, cell)) => out += &sheet.write(Some(token), at, cell)?,
             None => out += token.xml,
         }
     }
@@ -137,7 +137,7 @@ impl<'a> Sheet<'a> {
             return Ok(None);
         };
         let token = match self.at {
-            Position::BeforeRows => self.before_rows(token),
+            Position::BeforeRows => self.before_rows(token)?,
             // This can have an `<xdr:row>`, for example: the place of a button.
             Position::RowsEnd => token,
             _ => self.in_rows(token)?,
@@ -147,79 +147,90 @@ impl<'a> Sheet<'a> {
 
     /// Takes the column styles from the part up to and including `<sheetData>`,
     /// and leaves out the `<dimension>`.
-    fn before_rows(&mut self, mut token: Token<'a>) -> Token<'a> {
-        let Some(tag) = &token.tag else { return token };
-        match (tag.local_name(), tag.is_end) {
+    fn before_rows(&mut self, mut token: Token<'a>) -> Result<Token<'a>> {
+        let Kind::Start(tag) = &token.kind else {
+            return Ok(token);
+        };
+        match tag.local_name() {
             // The range that has cells. It is optional, and new cells can be
             // outside it.
-            ("dimension", _) => token.xml = "",
-            ("col", false) => self.column_styles.extend(column_style(tag)),
-            ("sheetData", false) => {
+            "dimension" => {
+                token = self.tokens.whole_element(token)?;
+                token.xml = "";
+            }
+            "col" => self.column_styles.extend(column_style(tag)),
+            "sheetData" => {
                 self.at = Position::RowsStart;
                 self.prefix = tag.prefix().to_string();
             }
             _ => {}
         }
-        token
+        Ok(token)
     }
 
     /// Works out the position of each row and cell, up to and including
     /// `</sheetData>`. A cell is read as a whole, so that it can be replaced.
     fn in_rows(&mut self, mut token: Token<'a>) -> Result<Token<'a>> {
-        let Some(tag) = &token.tag else {
-            return Ok(token);
-        };
         let (row, column) = match self.at {
             Position::Row(row, InRow::Cell(column)) => (row, column),
             Position::Row(row, _) => (row, 0),
             _ => (0, 0),
         };
-        match (tag.local_name(), tag.is_end) {
-            ("row", false) => self.at = Position::Row(row_number(tag, row)?, InRow::Start),
-            ("row", true) => self.at = Position::Row(row, InRow::End),
-            ("c", false) => {
-                let column = column_number(tag, row, column)?;
-                self.at = Position::Row(row, InRow::Cell(column));
-                token = self.tokens.whole_element(token)?;
-            }
-            ("sheetData", true) => self.at = Position::RowsEnd,
-            _ => {}
+        match &token.kind {
+            Kind::Start(tag) => match tag.local_name() {
+                "row" => self.at = Position::Row(row_number(tag, row)?, InRow::Start),
+                "c" => {
+                    let column = column_number(tag, row, column)?;
+                    self.at = Position::Row(row, InRow::Cell(column));
+                    token = self.tokens.whole_element(token)?;
+                }
+                _ => {}
+            },
+            Kind::End(tag) => match tag.local_name() {
+                "row" => self.at = Position::Row(row, InRow::End),
+                "sheetData" => self.at = Position::RowsEnd,
+                _ => {}
+            },
+            Kind::Other => {}
         }
         Ok(token)
     }
 
     /// The XML for a filled in cell or, without a cell, for a start or end tag.
-    /// An empty token stands for one that isn't in the sheet yet.
-    fn write(&mut self, token: Token, at: Position, cell: Option<&Cell>) -> Result<String> {
-        let tag = token.tag.unwrap_or_else(|| self.new_tag(at));
-        match cell {
-            Some(cell) if has_formula(token.xml)? => {
+    /// `old` is the token at that position, if there is one.
+    fn write(&mut self, old: Option<Token>, at: Position, cell: Option<&Cell>) -> Result<String> {
+        let Token { xml, kind } = old.unwrap_or_else(|| self.new_token(at));
+        match (kind, cell) {
+            (_, Some(cell)) if has_formula(xml)? => {
                 let name = cell_name(cell.row, cell.column);
                 Err(format!("{name} holds a formula").into())
             }
-            Some(cell) => Ok(with_value(&tag, &cell.value)),
-            None => {
+            (Kind::Start(tag), Some(cell)) => Ok(with_value(&tag, &cell.value)),
+            (Kind::Start(tag), None) => {
                 self.row_style = tag.attribute("s");
-                Ok(tag.to_string())
+                Ok(format!("<{tag}>"))
             }
+            (Kind::End(tag), _) => Ok(format!("</{tag}>")),
+            (Kind::Other, _) => Ok(xml.to_string()),
         }
     }
 
-    fn new_tag(&self, at: Position) -> Tag<'static> {
-        let name = |name| format!("{}{name}", self.prefix);
-        match at {
-            Position::BeforeRows | Position::RowsStart => Tag::start(name("sheetData")),
-            Position::Row(row, InRow::Start) => Tag::start(name("row")).with("r", &row.to_string()),
+    fn new_token(&self, at: Position) -> Token<'static> {
+        let tag = |name| Tag::new(format!("{}{name}", self.prefix));
+        let kind = match at {
+            Position::BeforeRows | Position::RowsStart => Kind::Start(tag("sheetData")),
+            Position::Row(row, InRow::Start) => Kind::Start(tag("row").with("r", &row.to_string())),
             Position::Row(row, InRow::Cell(column)) => {
-                let cell = Tag::start(name("c")).with("r", &cell_name(row, column));
+                let cell = tag("c").with("r", &cell_name(row, column));
                 match self.row_style.as_ref().or(self.column_style(column)) {
-                    Some(style) => cell.with("s", style),
-                    None => cell,
+                    Some(style) => Kind::Start(cell.with("s", style)),
+                    None => Kind::Start(cell),
                 }
             }
-            Position::Row(_, InRow::End) => Tag::end(name("row")),
-            Position::RowsEnd => Tag::end(name("sheetData")),
-        }
+            Position::Row(_, InRow::End) => Kind::End(tag("row")),
+            Position::RowsEnd => Kind::End(tag("sheetData")),
+        };
+        Token { xml: "", kind }
     }
 
     fn column_style(&self, column: i32) -> Option<&String> {
@@ -230,8 +241,9 @@ impl<'a> Sheet<'a> {
 
 fn has_formula(cell: &str) -> Result<bool> {
     for token in Tokens::new(cell) {
-        if token?.tag.is_some_and(|tag| tag.local_name() == "f") {
-            return Ok(true);
+        match token?.kind {
+            Kind::Start(tag) if tag.local_name() == "f" => return Ok(true),
+            _ => {}
         }
     }
     Ok(false)
@@ -272,7 +284,7 @@ fn with_value(cell: &Tag, value: &Value) -> String {
     // The type and the metadata of the old value.
     let cell = cell.without(&["t", "vm"]);
     let (cell, content) = match value {
-        Value::Blank => return cell.empty(),
+        Value::Blank => return format!("<{cell}/>"),
         Value::Bool(value) => (
             cell.with("t", "b"),
             format!("<{p}v>{}</{p}v>", *value as u8),
@@ -292,7 +304,7 @@ fn with_value(cell: &Tag, value: &Value) -> String {
             (cell.with("t", "inlineStr"), text)
         }
     };
-    format!("{cell}{content}</{p}c>")
+    format!("<{cell}>{content}</{p}c>")
 }
 
 /// Writes characters that XML can't hold the way Excel does: a bell becomes
