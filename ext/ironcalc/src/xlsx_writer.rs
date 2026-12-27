@@ -7,7 +7,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_sheet::{write_values, Cell, Value};
-use crate::xml::{Kind, Result, Tag, Tokens};
+use crate::xml::{Result, Tag, Token, Tokens};
 
 /// The xlsx with these values in it. Everything else stays as it is, except for
 /// `<dimension>` in a changed sheet, and a setting that makes Excel recalculate
@@ -77,8 +77,8 @@ const BEFORE_CALC_PR: [&str; 3] = ["sheets", "externalReferences", "definedNames
 /// The XML of the workbook with `<calcPr fullCalcOnLoad="1"/>`, which makes
 /// Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
-    let root = Tokens::new(xml).find_map(|token| match token.ok()?.kind {
-        Kind::Start(tag) => Some(tag),
+    let root = Tokens::new(xml).find_map(|token| match token.ok()? {
+        Token::Start(tag, _) => Some(tag),
         _ => None,
     });
     let prefix = root.map_or(String::new(), |root| root.prefix().to_string());
@@ -87,28 +87,26 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
     let mut out = String::with_capacity(xml.len());
     let mut tokens = Tokens::new(xml);
     while let Some(token) = tokens.next().transpose()? {
-        let name = match &token.kind {
-            Kind::Start(tag) | Kind::End(tag) => tag.full_name().strip_prefix(&prefix),
-            Kind::Other => None,
+        let name = match &token {
+            Token::Start(tag, _) | Token::End(tag, _) => tag.full_name(),
+            Token::Other(_) => "",
         };
         // Settings of newer Excel versions can have the same names with another
         // prefix, such as `<x14:definedNames>`.
-        match name {
-            Some("calcPr") => {
+        match (name.strip_prefix(&prefix), &token) {
+            (Some("calcPr"), Token::Start(tag, _)) => {
+                calc_pr = Some(tag.without(&["fullCalcOnLoad"]));
                 place = out.len();
-                if let Kind::Start(tag) = tokens.whole_element(token)?.kind {
-                    calc_pr = Some(tag);
-                }
+                tokens.whole_element(token)?;
             }
-            Some(name) if BEFORE_CALC_PR.contains(&name) => {
-                out += token.xml;
+            (Some(name), _) if BEFORE_CALC_PR.contains(&name) => {
+                out += token.xml();
                 place = out.len();
             }
-            _ => out += token.xml,
+            _ => out += token.xml(),
         }
     }
     let calc_pr = calc_pr.unwrap_or_else(|| Tag::new(prefix + "calcPr"));
-    let calc_pr = calc_pr.without(&["fullCalcOnLoad"]);
     let calc_pr = calc_pr.with("fullCalcOnLoad", "1");
     out.insert_str(place, &format!("<{calc_pr}/>"));
     Ok(out)

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use zip::result::ZipResult;
 use zip::ZipArchive;
 
-use crate::xml::{Kind, Result, Tokens};
+use crate::xml::{Result, Token, Tokens};
 
 pub(crate) const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
@@ -110,8 +110,8 @@ fn read_tags<T: DeserializeOwned>(
 fn find_tags<T: DeserializeOwned>(xml: &str, name: &str) -> Result<Vec<T>> {
     let mut found = Vec::new();
     for token in Tokens::new(xml) {
-        match token?.kind {
-            Kind::Start(tag) if tag.local_name() == name => found.push(tag.attributes()?),
+        match token? {
+            Token::Start(tag, _) if tag.local_name() == name => found.push(tag.attributes()?),
             _ => {}
         }
     }

@@ -16,17 +16,20 @@ pub(crate) struct Tokens<'a> {
     open_tags: usize,
 }
 
-pub(crate) struct Token<'a> {
-    /// The token as it is in the XML. `<a/>` gives two tokens: a start tag with
-    /// `<a/>` here, and an end tag with nothing here.
-    pub(crate) xml: &'a str,
-    pub(crate) kind: Kind<'a>,
+/// Each with the token as it is in the XML. `<a/>` gives two tokens: a start tag
+/// with `<a/>`, and an end tag with nothing.
+pub(crate) enum Token<'a> {
+    Start(Tag<'a>, &'a str),
+    End(Tag<'a>, &'a str),
+    Other(&'a str),
 }
 
-pub(crate) enum Kind<'a> {
-    Start(Tag<'a>),
-    End(Tag<'a>),
-    Other,
+impl<'a> Token<'a> {
+    pub(crate) fn xml(&self) -> &'a str {
+        match self {
+            Token::Start(_, xml) | Token::End(_, xml) | Token::Other(xml) => xml,
+        }
+    }
 }
 
 /// What is in a tag: its name and, in a start tag, the attributes.
@@ -50,13 +53,13 @@ impl<'a> Tokens<'a> {
     /// Reads on until the end tag for this start tag, which has to be the last
     /// token read. Gives all of it as one token, such as `<c><v>1</v></c>`.
     pub(crate) fn whole_element(&mut self, token: Token<'a>) -> Result<Token<'a>> {
-        let start = self.offset() - token.xml.len();
-        if let Kind::Start(tag) = &token.kind {
-            self.reader.read_to_end(tag.0.name())?;
-            self.open_tags -= 1;
-        }
-        let xml = &self.xml[start..self.offset()];
-        Ok(Token { xml, ..token })
+        let Token::Start(tag, xml) = token else {
+            return Ok(token);
+        };
+        let start = self.offset() - xml.len();
+        self.reader.read_to_end(tag.0.name())?;
+        self.open_tags -= 1;
+        Ok(Token::Start(tag, &self.xml[start..self.offset()]))
     }
 }
 
@@ -65,25 +68,27 @@ impl<'a> Iterator for Tokens<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let start = self.offset();
-        let kind = match self.reader.read_event() {
-            Ok(Event::Eof) if self.open_tags > 0 => {
-                self.open_tags = 0;
-                return Some(Err("a tag isn't closed".into()));
-            }
-            Ok(Event::Eof) => return None,
-            Ok(Event::Start(tag)) => {
-                self.open_tags += 1;
-                Kind::Start(Tag(tag))
-            }
-            Ok(Event::End(tag)) => {
-                self.open_tags -= 1;
-                Kind::End(Tag::new(tag.name().0.to_string()))
-            }
-            Ok(_) => Kind::Other,
+        let event = match self.reader.read_event() {
+            Ok(event) => event,
             Err(error) => return Some(Err(error.into())),
         };
         let xml = &self.xml[start..self.offset()];
-        Some(Ok(Token { xml, kind }))
+        Some(Ok(match event {
+            Event::Eof if self.open_tags > 0 => {
+                self.open_tags = 0;
+                return Some(Err("a tag isn't closed".into()));
+            }
+            Event::Eof => return None,
+            Event::Start(tag) => {
+                self.open_tags += 1;
+                Token::Start(Tag(tag), xml)
+            }
+            Event::End(tag) => {
+                self.open_tags -= 1;
+                Token::End(Tag::new(tag.name().0.to_string()), xml)
+            }
+            _ => Token::Other(xml),
+        }))
     }
 }
 

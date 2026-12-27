@@ -6,7 +6,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use crate::xml::{Kind, Result, Tag, Token, Tokens};
+use crate::xml::{Result, Tag, Token, Tokens};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -79,7 +79,7 @@ pub(crate) fn write_values(xml: &str, cells: &[&Cell]) -> Result<String> {
         }
         match to_write.next_if(|(at, _)| *at == sheet.at) {
             Some((at, cell)) => out += &sheet.write(Some(token), at, cell)?,
-            None => out += token.xml,
+            None => out += token.xml(),
         }
     }
     match to_write.next() {
@@ -147,51 +147,50 @@ impl<'a> Sheet<'a> {
 
     /// Takes the column styles from the part up to and including `<sheetData>`,
     /// and leaves out the `<dimension>`.
-    fn before_rows(&mut self, mut token: Token<'a>) -> Result<Token<'a>> {
-        let Kind::Start(tag) = &token.kind else {
-            return Ok(token);
-        };
-        match tag.local_name() {
-            // The range that has cells. It is optional, and new cells can be
-            // outside it.
-            "dimension" => {
-                token = self.tokens.whole_element(token)?;
-                token.xml = "";
+    fn before_rows(&mut self, token: Token<'a>) -> Result<Token<'a>> {
+        if let Token::Start(tag, _) = &token {
+            match tag.local_name() {
+                // The range that has cells. It is optional, and new cells can be
+                // outside it.
+                "dimension" => {
+                    self.tokens.whole_element(token)?;
+                    return Ok(Token::Other(""));
+                }
+                "col" => self.column_styles.extend(column_style(tag)),
+                "sheetData" => {
+                    self.at = Position::RowsStart;
+                    self.prefix = tag.prefix().to_string();
+                }
+                _ => {}
             }
-            "col" => self.column_styles.extend(column_style(tag)),
-            "sheetData" => {
-                self.at = Position::RowsStart;
-                self.prefix = tag.prefix().to_string();
-            }
-            _ => {}
         }
         Ok(token)
     }
 
     /// Works out the position of each row and cell, up to and including
     /// `</sheetData>`. A cell is read as a whole, so that it can be replaced.
-    fn in_rows(&mut self, mut token: Token<'a>) -> Result<Token<'a>> {
+    fn in_rows(&mut self, token: Token<'a>) -> Result<Token<'a>> {
         let (row, column) = match self.at {
             Position::Row(row, InRow::Cell(column)) => (row, column),
             Position::Row(row, _) => (row, 0),
             _ => (0, 0),
         };
-        match &token.kind {
-            Kind::Start(tag) => match tag.local_name() {
+        match &token {
+            Token::Start(tag, _) => match tag.local_name() {
                 "row" => self.at = Position::Row(row_number(tag, row)?, InRow::Start),
                 "c" => {
                     let column = column_number(tag, row, column)?;
                     self.at = Position::Row(row, InRow::Cell(column));
-                    token = self.tokens.whole_element(token)?;
+                    return self.tokens.whole_element(token);
                 }
                 _ => {}
             },
-            Kind::End(tag) => match tag.local_name() {
+            Token::End(tag, _) => match tag.local_name() {
                 "row" => self.at = Position::Row(row, InRow::End),
                 "sheetData" => self.at = Position::RowsEnd,
                 _ => {}
             },
-            Kind::Other => {}
+            Token::Other(_) => {}
         }
         Ok(token)
     }
@@ -199,38 +198,38 @@ impl<'a> Sheet<'a> {
     /// The XML for a filled in cell or, without a cell, for a start or end tag.
     /// `old` is the token at that position, if there is one.
     fn write(&mut self, old: Option<Token>, at: Position, cell: Option<&Cell>) -> Result<String> {
-        let Token { xml, kind } = old.unwrap_or_else(|| self.new_token(at));
-        match (kind, cell) {
-            (_, Some(cell)) if has_formula(xml)? => {
+        match (old.unwrap_or_else(|| self.new_token(at)), cell) {
+            (Token::Start(_, xml), Some(cell)) if has_formula(xml)? => {
                 let name = cell_name(cell.row, cell.column);
                 Err(format!("{name} holds a formula").into())
             }
-            (Kind::Start(tag), Some(cell)) => Ok(with_value(&tag, &cell.value)),
-            (Kind::Start(tag), None) => {
+            (Token::Start(tag, _), Some(cell)) => Ok(with_value(&tag, &cell.value)),
+            (Token::Start(tag, _), None) => {
                 self.row_style = tag.attribute("s");
                 Ok(format!("<{tag}>"))
             }
-            (Kind::End(tag), _) => Ok(format!("</{tag}>")),
-            (Kind::Other, _) => Ok(xml.to_string()),
+            (Token::End(tag, _), _) => Ok(format!("</{tag}>")),
+            (Token::Other(xml), _) => Ok(xml.to_string()),
         }
     }
 
     fn new_token(&self, at: Position) -> Token<'static> {
         let tag = |name| Tag::new(format!("{}{name}", self.prefix));
-        let kind = match at {
-            Position::BeforeRows | Position::RowsStart => Kind::Start(tag("sheetData")),
-            Position::Row(row, InRow::Start) => Kind::Start(tag("row").with("r", &row.to_string())),
+        match at {
+            Position::BeforeRows | Position::RowsStart => Token::Start(tag("sheetData"), ""),
+            Position::Row(row, InRow::Start) => {
+                Token::Start(tag("row").with("r", &row.to_string()), "")
+            }
             Position::Row(row, InRow::Cell(column)) => {
                 let cell = tag("c").with("r", &cell_name(row, column));
                 match self.row_style.as_ref().or(self.column_style(column)) {
-                    Some(style) => Kind::Start(cell.with("s", style)),
-                    None => Kind::Start(cell),
+                    Some(style) => Token::Start(cell.with("s", style), ""),
+                    None => Token::Start(cell, ""),
                 }
             }
-            Position::Row(_, InRow::End) => Kind::End(tag("row")),
-            Position::RowsEnd => Kind::End(tag("sheetData")),
-        };
-        Token { xml: "", kind }
+            Position::Row(_, InRow::End) => Token::End(tag("row"), ""),
+            Position::RowsEnd => Token::End(tag("sheetData"), ""),
+        }
     }
 
     fn column_style(&self, column: i32) -> Option<&String> {
@@ -241,8 +240,8 @@ impl<'a> Sheet<'a> {
 
 fn has_formula(cell: &str) -> Result<bool> {
     for token in Tokens::new(cell) {
-        match token?.kind {
-            Kind::Start(tag) if tag.local_name() == "f" => return Ok(true),
+        match token? {
+            Token::Start(tag, _) if tag.local_name() == "f" => return Ok(true),
             _ => {}
         }
     }
