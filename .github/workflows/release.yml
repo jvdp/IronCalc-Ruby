@@ -91,7 +91,8 @@ jobs:
     steps:
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: ruby
+          # sigstore-cli doesn't work with the json of Ruby 4.1.
+          ruby-version: "4.0"
 
       - uses: actions/download-artifact@v8
         with:
