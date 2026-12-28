@@ -1,3 +1,13 @@
+## 0.9.1.1
+
+- **breaking**: requires Ruby 3.3 or newer (ie. a maintained version)
+- compiles on Ruby 4.1, except on Windows. There are no precompiled gems for it
+  yet, so installing it there needs Rust and libclang
+- loading a workbook no longer blocks other threads, and several can load in
+  parallel
+- `IronCalc.inspect_xlsx` lists the files in an xlsx, with their unpacked sizes,
+  and its sheets, without loading it into an IronCalc model
+
 ## 0.9.1.0
 
 - update the IronCalc engine to 0.9.1
