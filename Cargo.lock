@@ -396,6 +396,7 @@ dependencies = [
  "bitcode",
  "bytes",
  "ironcalc",
+ "itertools 0.15.0",
  "magnus",
  "quick-xml",
  "rb-sys",

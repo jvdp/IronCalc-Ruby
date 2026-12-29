@@ -1,12 +1,15 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+use itertools::EitherOrBoth::{Both, Left, Right};
+use itertools::Itertools;
 use quick_xml::escape::partial_escape;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 use xlsx::base::expressions::utils::{number_to_column, parse_reference_a1};
 
-use crate::xml::{Result, Tag, Token, Tokens};
+use crate::xml::{elements, Element, Result, Tag, Token, Tokens};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -26,26 +29,16 @@ pub(crate) struct Cell {
     pub(crate) value: Value,
 }
 
+impl Cell {
+    fn name(&self) -> String {
+        let column = number_to_column(self.column).unwrap_or_default();
+        format!("{column}{}", self.row)
+    }
+}
+
 fn read_value<'de, D: Deserializer<'de>>(value: D) -> Result<Value, D::Error> {
     let message = "a value must be a number, a String, true, false or nil";
     Value::deserialize(value).map_err(|_| D::Error::custom(message))
-}
-
-/// The places in a sheet that matter for writing, in the order of its XML.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Position {
-    BeforeRows,
-    /// `<sheetData>`, the tag around all rows.
-    RowsStart,
-    Row(i32, InRow),
-    RowsEnd,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum InRow {
-    Start,
-    Cell(i32),
-    End,
 }
 
 /// The XML of a sheet with these cells filled in. A sheet looks like this:
@@ -66,175 +59,138 @@ enum InRow {
 /// `r` is the place of a row or cell, `s` the number of its style and `t` the
 /// type of the value.
 ///
-/// This merges two streams, both in the order of the sheet: the tokens of its
-/// XML, and what to write. If both have the same position, the token is changed.
-/// What to write between two tokens is added there.
+/// This pairs up the rows there are with the rows to write, and then does the
+/// same with the cells in a row. What has nothing to write is copied as it is.
 pub(crate) fn write_values(xml: &str, cells: &[&Cell]) -> Result<String> {
-    let mut sheet = Sheet::new(xml);
-    let mut to_write = by_position(cells).into_iter().peekable();
-    let mut out = String::with_capacity(xml.len());
-    while let Some(token) = sheet.read()? {
-        while let Some((at, cell)) = to_write.next_if(|(at, _)| *at < sheet.at) {
-            out += &sheet.write(None, at, cell)?;
-        }
-        match to_write.next_if(|(at, _)| *at == sheet.at) {
-            Some((at, cell)) => out += &sheet.write(Some(token), at, cell)?,
-            None => out += token.xml(),
-        }
-    }
-    match to_write.next() {
-        Some(_) => Err("it has no place for cells".into()),
-        None => Ok(out),
-    }
-}
-
-/// The cells to fill in, with placeholders for the start and end tags they need
-/// around them: those of their rows and of `<sheetData>`. Of two for the same
-/// cell, the last one counts.
-fn by_position<'a>(cells: &[&'a Cell]) -> BTreeMap<Position, Option<&'a Cell>> {
-    let mut all = BTreeMap::new();
+    let sheet = split_sheet(xml)?;
+    let (rows, after_rows) = rows(sheet.rows)?;
+    let mut to_write: BTreeMap<i32, Vec<&Cell>> = BTreeMap::new();
     for cell in cells {
-        let start = Position::Row(cell.row, InRow::Start);
-        let end = Position::Row(cell.row, InRow::End);
-        let tags = [Position::RowsStart, start, end, Position::RowsEnd];
-        all.extend(tags.map(|at| (at, None)));
-        let at = Position::Row(cell.row, InRow::Cell(cell.column));
-        all.insert(at, Some(*cell));
+        to_write.entry(cell.row).or_default().push(cell);
     }
-    all
+    let rows = outer_join(rows, to_write).map(|(number, row, cells)| {
+        let row = row.unwrap_or_else(|| sheet.new_row(number));
+        match cells {
+            Some(cells) => fill(&row, number, &cells, &sheet).map(Cow::from),
+            None => Ok(row.xml.into()),
+        }
+    });
+    let rows = rows.collect::<Result<String>>()?;
+    Ok([&sheet.before, &rows, after_rows, &sheet.after].concat())
 }
 
-/// The sheet while it is read from top to bottom, with what has been seen so far
-/// that is needed to write cells.
+/// The XML of a row with these cells filled in.
+fn fill(row: &Element, number: i32, to_write: &[&Cell], sheet: &Sheet) -> Result<String> {
+    let (cells, after_cells) = cells(row, number)?;
+    // Of two for the same cell, the last one counts.
+    let to_write = to_write.iter().map(|cell| (cell.column, *cell)).collect();
+    let cells = outer_join(cells, to_write).map(|(_, old, new)| match (old, new) {
+        (Some(old), Some(new)) if has_formula(old.content)? => {
+            Err(format!("{} holds a formula", new.name()).into())
+        }
+        (Some(old), Some(new)) => Ok(with_value(&old.tag, &new.value).into()),
+        (None, Some(new)) => Ok(with_value(&sheet.new_cell(row, new), &new.value).into()),
+        (old, None) => Ok(Cow::from(old.map_or("", |old| old.xml))),
+    });
+    let cells = cells.collect::<Result<String>>()?;
+    let (tag, name) = (&row.tag, row.tag.full_name());
+    Ok(format!("<{tag}>{cells}{after_cells}</{name}>"))
+}
+
+/// Pairs up what is there with what to write, by row or column number. Both are
+/// in order.
+fn outer_join<A, B>(
+    there: Vec<(i32, A)>,
+    to_write: BTreeMap<i32, B>,
+) -> impl Iterator<Item = (i32, Option<A>, Option<B>)> {
+    let pairs = there
+        .into_iter()
+        .merge_join_by(to_write, |a, b| a.0.cmp(&b.0));
+    pairs.map(|pair| match pair {
+        Left((number, a)) => (number, Some(a), None),
+        Right((number, b)) => (number, None, Some(b)),
+        Both((number, a), (_, b)) => (number, Some(a), Some(b)),
+    })
+}
+
 struct Sheet<'a> {
-    tokens: Tokens<'a>,
-    /// The position of the token that was read last. Text between two tags has
-    /// that of the tag before it.
-    at: Position,
+    /// Up to and including `<sheetData>`, the tag around all rows.
+    before: String,
+    rows: &'a str,
+    /// From `</sheetData>` on.
+    after: String,
     prefix: String,
     /// The columns that each `<col>` is about, and their style.
     column_styles: Vec<(RangeInclusive<i32>, String)>,
-    /// The style for new cells in the row that is being written.
-    row_style: Option<String>,
 }
 
-impl<'a> Sheet<'a> {
-    fn new(xml: &'a str) -> Self {
-        Sheet {
-            tokens: Tokens::new(xml),
-            at: Position::BeforeRows,
-            prefix: String::new(),
-            column_styles: Vec::new(),
-            row_style: None,
+fn split_sheet(xml: &str) -> Result<Sheet<'_>> {
+    let mut before = String::new();
+    let mut column_styles = Vec::new();
+    let mut tokens = Tokens::new(xml);
+    while let Some(token) = tokens.next().transpose()? {
+        match token {
+            Token::Start(tag, _) if tag.local_name() == "sheetData" => {
+                return Ok(Sheet {
+                    before: format!("{before}<{tag}>"),
+                    rows: tokens.content(&tag)?,
+                    after: format!("</{}>{}", tag.full_name(), tokens.rest()),
+                    prefix: tag.prefix().to_string(),
+                    column_styles,
+                });
+            }
+            // The range that has cells. It is optional, and new cells can be
+            // outside it.
+            Token::Start(tag, _) if tag.local_name() == "dimension" => {
+                tokens.content(&tag)?;
+            }
+            Token::Start(tag, xml) => {
+                column_styles.extend(column_style(&tag));
+                before += xml;
+            }
+            Token::End(_, xml) | Token::Other(xml) => before += xml,
         }
     }
+    Err("it has no place for cells".into())
+}
 
-    /// Gives the next token to write or copy, and moves `at` along. The same tag
-    /// can mean something else in another part of the sheet, so there are three:
-    /// `before_rows`, `in_rows`, and the rest, which is only copied.
-    fn read(&mut self) -> Result<Option<Token<'a>>> {
-        let Some(token) = self.tokens.next().transpose()? else {
-            return Ok(None);
-        };
-        let token = match self.at {
-            Position::BeforeRows => self.before_rows(token)?,
-            // This can have an `<xdr:row>`, for example: the place of a button.
-            Position::RowsEnd => token,
-            _ => self.in_rows(token)?,
-        };
-        Ok(Some(token))
+fn rows(xml: &str) -> Result<(Vec<(i32, Element<'_>)>, &str)> {
+    let (rows, rest) = elements(xml, "row")?;
+    let mut number = 0;
+    let rows = rows.into_iter().map(|row| {
+        number = row_number(&row.tag, number)?;
+        Ok((number, row))
+    });
+    Ok((rows.collect::<Result<_>>()?, rest))
+}
+
+fn cells<'a>(row: &Element<'a>, number: i32) -> Result<(Vec<(i32, Element<'a>)>, &'a str)> {
+    let (cells, rest) = elements(row.content, "c")?;
+    let mut column = 0;
+    let cells = cells.into_iter().map(|cell| {
+        column = column_number(&cell.tag, number, column)?;
+        Ok((column, cell))
+    });
+    Ok((cells.collect::<Result<_>>()?, rest))
+}
+
+impl Sheet<'_> {
+    fn new_row(&self, number: i32) -> Element<'static> {
+        let tag = Tag::new(format!("{}row", self.prefix));
+        let tag = tag.with("r", &number.to_string());
+        let (content, xml) = ("", "");
+        Element { tag, content, xml }
     }
 
-    /// Takes the column styles from the part up to and including `<sheetData>`,
-    /// and leaves out the `<dimension>`.
-    fn before_rows(&mut self, token: Token<'a>) -> Result<Token<'a>> {
-        if let Token::Start(tag, _) = &token {
-            match tag.local_name() {
-                // The range that has cells. It is optional, and new cells can be
-                // outside it.
-                "dimension" => {
-                    self.tokens.whole_element(token)?;
-                    return Ok(Token::Other(""));
-                }
-                "col" => self.column_styles.extend(column_style(tag)),
-                "sheetData" => {
-                    self.at = Position::RowsStart;
-                    self.prefix = tag.prefix().to_string();
-                }
-                _ => {}
-            }
-        }
-        Ok(token)
-    }
-
-    /// Works out the position of each row and cell, up to and including
-    /// `</sheetData>`. A cell is read as a whole, so that it can be replaced.
-    fn in_rows(&mut self, token: Token<'a>) -> Result<Token<'a>> {
-        let (row, column) = match self.at {
-            Position::Row(row, InRow::Cell(column)) => (row, column),
-            Position::Row(row, _) => (row, 0),
-            _ => (0, 0),
-        };
-        match &token {
-            Token::Start(tag, _) => match tag.local_name() {
-                "row" => self.at = Position::Row(row_number(tag, row)?, InRow::Start),
-                "c" => {
-                    let column = column_number(tag, row, column)?;
-                    self.at = Position::Row(row, InRow::Cell(column));
-                    return self.tokens.whole_element(token);
-                }
-                _ => {}
-            },
-            Token::End(tag, _) => match tag.local_name() {
-                "row" => self.at = Position::Row(row, InRow::End),
-                "sheetData" => self.at = Position::RowsEnd,
-                _ => {}
-            },
-            Token::Other(_) => {}
-        }
-        Ok(token)
-    }
-
-    /// The XML for a filled in cell or, without a cell, for a start or end tag.
-    /// `old` is the token at that position, if there is one.
-    fn write(&mut self, old: Option<Token>, at: Position, cell: Option<&Cell>) -> Result<String> {
-        match (old.unwrap_or_else(|| self.new_token(at)), cell) {
-            (Token::Start(_, xml), Some(cell)) if has_formula(xml)? => {
-                let name = cell_name(cell.row, cell.column);
-                Err(format!("{name} holds a formula").into())
-            }
-            (Token::Start(tag, _), Some(cell)) => Ok(with_value(&tag, &cell.value)),
-            (Token::Start(tag, _), None) => {
-                self.row_style = tag.attribute("s");
-                Ok(format!("<{tag}>"))
-            }
-            (Token::End(tag, _), _) => Ok(format!("</{tag}>")),
-            (Token::Other(xml), _) => Ok(xml.to_string()),
-        }
-    }
-
-    fn new_token(&self, at: Position) -> Token<'static> {
-        let tag = |name| Tag::new(format!("{}{name}", self.prefix));
-        match at {
-            Position::BeforeRows | Position::RowsStart => Token::Start(tag("sheetData"), ""),
-            Position::Row(row, InRow::Start) => {
-                Token::Start(tag("row").with("r", &row.to_string()), "")
-            }
-            Position::Row(row, InRow::Cell(column)) => {
-                let cell = tag("c").with("r", &cell_name(row, column));
-                match self.row_style.as_ref().or(self.column_style(column)) {
-                    Some(style) => Token::Start(cell.with("s", style), ""),
-                    None => Token::Start(cell, ""),
-                }
-            }
-            Position::Row(_, InRow::End) => Token::End(tag("row"), ""),
-            Position::RowsEnd => Token::End(tag("sheetData"), ""),
-        }
-    }
-
-    fn column_style(&self, column: i32) -> Option<&String> {
+    fn new_cell(&self, row: &Element, cell: &Cell) -> Tag<'static> {
         let mut styles = self.column_styles.iter();
-        styles.find_map(|(columns, style)| columns.contains(&column).then_some(style))
+        let column_style = styles.find(|(columns, _)| columns.contains(&cell.column));
+        let column_style = column_style.map(|(_, style)| style.clone());
+        let tag = Tag::new(format!("{}c", self.prefix)).with("r", &cell.name());
+        match row.tag.attribute("s").or(column_style) {
+            Some(style) => tag.with("s", &style),
+            None => tag,
+        }
     }
 }
 
@@ -248,9 +204,10 @@ fn has_formula(cell: &str) -> Result<bool> {
     Ok(false)
 }
 
-fn column_style(col: &Tag) -> Option<(RangeInclusive<i32>, String)> {
-    let number = |name| col.attribute(name)?.parse().ok();
-    Some((number("min")?..=number("max")?, col.attribute("style")?))
+/// Only a `<col>` has all three.
+fn column_style(tag: &Tag) -> Option<(RangeInclusive<i32>, String)> {
+    let number = |name| tag.attribute(name)?.parse().ok();
+    Some((number("min")?..=number("max")?, tag.attribute("style")?))
 }
 
 fn row_number(row: &Tag, before: i32) -> Result<i32> {
@@ -323,8 +280,4 @@ fn looks_encoded(text: &str) -> bool {
     text.starts_with(b"_x")
         && text.get(6) == Some(&b'_')
         && text[2..6].iter().all(u8::is_ascii_hexdigit)
-}
-
-fn cell_name(row: i32, column: i32) -> String {
-    format!("{}{row}", number_to_column(column).unwrap_or_default())
 }

@@ -21,3 +21,4 @@ xlsx = { package = "ironcalc", version = "0.9.1" }
 # The engine's importer uses these too: keep the versions the same as its own.
 zip = { version = "9.1.2", default-features = false, features = ["deflate"] }
 quick-xml = { version = "0.42", features = ["serialize"] }
+itertools = "0.15"

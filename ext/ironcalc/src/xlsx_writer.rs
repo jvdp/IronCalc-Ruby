@@ -97,7 +97,7 @@ fn recalculate_on_load(xml: &str) -> Result<String> {
             (Some("calcPr"), Token::Start(tag, _)) => {
                 calc_pr = Some(tag.without(&["fullCalcOnLoad"]));
                 place = out.len();
-                tokens.whole_element(token)?;
+                tokens.content(tag)?;
             }
             (Some(name), _) if BEFORE_CALC_PR.contains(&name) => {
                 out += token.xml();

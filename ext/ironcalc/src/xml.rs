@@ -32,6 +32,33 @@ impl<'a> Token<'a> {
     }
 }
 
+/// An element with everything in it, such as `<row r="1"><c r="A1"/></row>`.
+pub(crate) struct Element<'a> {
+    pub(crate) tag: Tag<'a>,
+    pub(crate) content: &'a str,
+    /// All of it as it is in the XML, and what comes before it if that isn't one
+    /// of the elements asked for, such as a line break.
+    pub(crate) xml: &'a str,
+}
+
+/// The outer elements with this name, and what comes after the last one.
+pub(crate) fn elements<'a>(xml: &'a str, name: &str) -> Result<(Vec<Element<'a>>, &'a str)> {
+    let mut found = Vec::new();
+    let mut tokens = Tokens::new(xml);
+    let mut rest = xml;
+    while let Some(token) = tokens.next().transpose()? {
+        if let Token::Start(tag, _) = token {
+            let content = tokens.content(&tag)?;
+            if tag.local_name() == name {
+                let xml = &rest[..rest.len() - tokens.rest().len()];
+                rest = tokens.rest();
+                found.push(Element { tag, content, xml });
+            }
+        }
+    }
+    Ok((found, rest))
+}
+
 /// What is in a tag: its name and, in a start tag, the attributes.
 pub(crate) struct Tag<'a>(BytesStart<'a>);
 
@@ -50,16 +77,17 @@ impl<'a> Tokens<'a> {
         self.reader.buffer_position() as usize
     }
 
-    /// Reads on until the end tag for this start tag, which has to be the last
-    /// token read. Gives all of it as one token, such as `<c><v>1</v></c>`.
-    pub(crate) fn whole_element(&mut self, token: Token<'a>) -> Result<Token<'a>> {
-        let Token::Start(tag, xml) = token else {
-            return Ok(token);
-        };
-        let start = self.offset() - xml.len();
-        self.reader.read_to_end(tag.0.name())?;
+    /// What is between this start tag, which has to be the last token read, and
+    /// its end tag. Goes on after that.
+    pub(crate) fn content(&mut self, start: &Tag) -> Result<&'a str> {
+        let content = self.reader.read_to_end(start.0.name())?;
         self.open_tags -= 1;
-        Ok(Token::Start(tag, &self.xml[start..self.offset()]))
+        Ok(&self.xml[content.start as usize..content.end as usize])
+    }
+
+    /// What hasn't been read yet.
+    pub(crate) fn rest(&self) -> &'a str {
+        &self.xml[self.offset()..]
     }
 }
 
