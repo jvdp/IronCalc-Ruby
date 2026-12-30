@@ -1,7 +1,6 @@
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
-use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{DeError, Reader, XmlVersion};
 use serde::de::DeserializeOwned;
@@ -165,14 +164,8 @@ impl<'a> Tag<'a> {
         let mut attributes = self.0.attributes();
         let kept = attributes.with_checks(false).flatten();
         let kept = kept.filter(|attribute| !dropped.contains(&attribute.key.0));
-        // A value in single quotes can hold a double quote.
-        let kept = kept.map(|Attribute { key, value }| {
-            let value = value.replace('"', "&quot;").into();
-            Attribute { key, value }
-        });
-        let mut tag = Tag::new(self.full_name().to_string());
-        tag.0.extend_attributes(kept);
-        tag
+        let tag = BytesStart::new(self.full_name().to_string());
+        Tag(tag.with_attributes(kept))
     }
 }
 

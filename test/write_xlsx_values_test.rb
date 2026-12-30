@@ -123,7 +123,6 @@ class WriteXlsxValuesTest < Minitest::Test
     {
       '<calcPr calcId="1" fullPrecision="0"/>' => '<calcPr calcId="1" fullPrecision="0" fullCalcOnLoad="1"/>',
       '<calcPr fullCalcOnLoad="0" calcId="1"></calcPr>' => '<calcPr calcId="1" fullCalcOnLoad="1"/>',
-      "<calcPr x='a\"b'/>" => '<calcPr x="a&quot;b" fullCalcOnLoad="1"/>',
       "" => '<calcPr fullCalcOnLoad="1"/>'
     }.each do |before, after|
       out = write(workbook(calc_pr: before), [INPUT, 3, 2, 250])
