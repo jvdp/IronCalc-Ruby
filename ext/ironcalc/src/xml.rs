@@ -7,8 +7,8 @@ use serde::de::DeserializeOwned;
 
 pub(crate) type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-/// Cuts XML into tokens, in order: each tag, and what is between two tags. All
-/// tokens together are the XML again.
+/// Cuts XML into tokens, in order: each start tag, each end tag, and what is
+/// between two tags. All tokens together are the XML again.
 pub(crate) struct Tokens<'a> {
     xml: &'a str,
     reader: Reader<&'a [u8]>,
@@ -19,16 +19,7 @@ pub(crate) struct Tokens<'a> {
 /// with `<a/>`, and an end tag with nothing.
 pub(crate) enum Token<'a> {
     Start(Tag<'a>, &'a str),
-    End(Tag<'a>, &'a str),
     Other(&'a str),
-}
-
-impl<'a> Token<'a> {
-    pub(crate) fn xml(&self) -> &'a str {
-        match self {
-            Token::Start(_, xml) | Token::End(_, xml) | Token::Other(xml) => xml,
-        }
-    }
 }
 
 /// An element with everything in it, such as `<row r="1"><c r="A1"/></row>`.
@@ -58,7 +49,7 @@ pub(crate) fn elements<'a>(xml: &'a str, name: &str) -> Result<(Vec<Element<'a>>
     Ok((found, rest))
 }
 
-/// What is in a tag: its name and, in a start tag, the attributes.
+/// What is in a start tag: its name and attributes.
 pub(crate) struct Tag<'a>(BytesStart<'a>);
 
 impl<'a> Tokens<'a> {
@@ -110,9 +101,9 @@ impl<'a> Iterator for Tokens<'a> {
                 self.open_tags += 1;
                 Token::Start(Tag(tag), xml)
             }
-            Event::End(tag) => {
+            Event::End(_) => {
                 self.open_tags -= 1;
-                Token::End(Tag::new(tag.name().0.to_string()), xml)
+                Token::Other(xml)
             }
             _ => Token::Other(xml),
         }))

@@ -7,7 +7,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use crate::xlsx_package::{inspect, read, Archive, WORKBOOK};
 use crate::xlsx_sheet::{write_values, Cell, Value};
-use crate::xml::{Result, Tag, Token, Tokens};
+use crate::xml::{elements, Result, Tag};
 
 /// The xlsx with these values in it. Everything else stays as it is, except for
 /// `<dimension>` in a changed sheet, and a setting that makes Excel recalculate
@@ -70,44 +70,23 @@ fn replace_files(mut archive: Archive, changed: &HashMap<&str, String>) -> Resul
     Ok(writer.finish()?.into_inner())
 }
 
-/// The tags in a workbook have a fixed order: `<calcPr>` comes right after the
-/// last of these. `<sheets>` is always there, so tags before it don't matter.
-const BEFORE_CALC_PR: [&str; 3] = ["sheets", "externalReferences", "definedNames"];
-
 /// The XML of the workbook with `<calcPr fullCalcOnLoad="1"/>`, which makes
 /// Excel recalculate.
 fn recalculate_on_load(xml: &str) -> Result<String> {
-    let root = Tokens::new(xml).find_map(|token| match token.ok()? {
-        Token::Start(tag, _) => Some(tag),
-        _ => None,
-    });
-    let prefix = root.map_or(String::new(), |root| root.prefix().to_string());
-    let mut calc_pr = None;
-    let mut place = 0;
-    let mut out = String::with_capacity(xml.len());
-    let mut tokens = Tokens::new(xml);
-    while let Some(token) = tokens.next().transpose()? {
-        let name = match &token {
-            Token::Start(tag, _) | Token::End(tag, _) => tag.full_name(),
-            Token::Other(_) => "",
-        };
-        // Settings of newer Excel versions can have the same names with another
-        // prefix, such as `<x14:definedNames>`.
-        match (name.strip_prefix(&prefix), &token) {
-            (Some("calcPr"), Token::Start(tag, _)) => {
-                calc_pr = Some(tag.without(&["fullCalcOnLoad"]));
-                place = out.len();
-                tokens.content(tag)?;
-            }
-            (Some(name), _) if BEFORE_CALC_PR.contains(&name) => {
-                out += token.xml();
-                place = out.len();
-            }
-            _ => out += token.xml(),
-        }
+    let (workbooks, _) = elements(xml, "workbook")?;
+    let workbook = workbooks.first().ok_or("it has no workbook")?;
+    let (start, end) = xml.split_once(workbook.content).unwrap_or_default();
+    // `<calcPr>` comes right after these. Only `<sheets>` is always there.
+    let mut after = workbook.content;
+    for name in ["sheets", "externalReferences", "definedNames"] {
+        (_, after) = elements(after, name)?;
     }
-    let calc_pr = calc_pr.unwrap_or_else(|| Tag::new(prefix + "calcPr"));
+    let before = &workbook.content[..workbook.content.len() - after.len()];
+    let (calc_prs, after) = elements(after, "calcPr")?;
+    let calc_pr = match calc_prs.first() {
+        Some(calc_pr) => calc_pr.tag.without(&["fullCalcOnLoad"]),
+        None => Tag::new(format!("{}calcPr", workbook.tag.prefix())),
+    };
     let calc_pr = calc_pr.with("fullCalcOnLoad", "1");
-    out.insert_str(place, &format!("<{calc_pr}/>"));
-    Ok(out)
+    Ok(format!("{start}{before}<{calc_pr}/>{after}{end}"))
 }

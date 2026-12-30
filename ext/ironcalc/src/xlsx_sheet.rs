@@ -148,7 +148,7 @@ fn split_sheet(xml: &str) -> Result<Sheet<'_>> {
                 column_styles.extend(column_style(&tag));
                 before += xml;
             }
-            Token::End(_, xml) | Token::Other(xml) => before += xml,
+            Token::Other(xml) => before += xml,
         }
     }
     Err("it has no place for cells".into())
