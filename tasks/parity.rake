@@ -86,7 +86,7 @@ module Parity
     get_date_system set_date_system get_focus_on_open set_focus_on_open
     get_named_function_list new_named_function update_named_function
     delete_named_function check_named_function named_function_usage_count
-    get_auto_filter set_auto_filter delete_auto_filter apply_auto_filter
+    set_auto_filter delete_auto_filter apply_auto_filter
     get_auto_filter_column_values
   ].freeze
 

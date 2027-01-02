@@ -713,6 +713,22 @@ module IronCalc
     #   @return [Hash]
     #   @raise [IronCalc::Error]
 
+    # @!method get_auto_filter(sheet)
+    #   The sheet's autofilter, or nil if it has none. Use it to find the range
+    #   of the filter: {#defined_names} doesn't list the hidden name that Excel
+    #   keeps for it, +_xlnm._FilterDatabase+.
+    #   @example A filter on the first column, sorted by the second
+    #     {range: "A1:D10",
+    #      sort: {column: 1, descending: true},
+    #      columns: [{column: 0, filter: {type: "Values", values: ["high"], blanks: false}}]}
+    #   @param sheet [Integer]
+    #   @return [Hash, nil] +range+ includes the header row, and each +column+
+    #     counts from 0 at the left of the range. +sort+ is nil if the filter
+    #     doesn't sort. Conditions are +{type: "Custom", and:, conditions:
+    #     [{type: "NumberGreaterThan", value: 5.0}]}+. Criteria the engine
+    #     doesn't support, such as colors, are left out.
+    #   @raise [IronCalc::Error] if the sheet doesn't exist
+
     # (yardoc bug lsegal/yard#1207). Doc-only file, never loaded at runtime.
     # @!visibility private
     def __yard_anchor__
@@ -1096,6 +1112,22 @@ module IronCalc
     #   @param sheet [Integer]
     #   @return [Array<Hash>]
     #   @raise [IronCalc::Error]
+
+    # @!method get_auto_filter(sheet)
+    #   The sheet's autofilter, or nil if it has none. Use it to find the range
+    #   of the filter: {#defined_names} doesn't list the hidden name that Excel
+    #   keeps for it, +_xlnm._FilterDatabase+.
+    #   @example A filter on the first column, sorted by the second
+    #     {range: "A1:D10",
+    #      sort: {column: 1, descending: true},
+    #      columns: [{column: 0, filter: {type: "Values", values: ["high"], blanks: false}}]}
+    #   @param sheet [Integer]
+    #   @return [Hash, nil] +range+ includes the header row, and each +column+
+    #     counts from 0 at the left of the range. +sort+ is nil if the filter
+    #     doesn't sort. Conditions are +{type: "Custom", and:, conditions:
+    #     [{type: "NumberGreaterThan", value: 5.0}]}+. Criteria the engine
+    #     doesn't support, such as colors, are left out.
+    #   @raise [IronCalc::Error] if the sheet doesn't exist
 
     # Anchors the @!method stubs above — see {Model}.
     # @!visibility private

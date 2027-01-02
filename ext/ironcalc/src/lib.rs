@@ -350,6 +350,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
         merge_cells/1, merge_cells_across/1, merge_cells_center/1, merge_cells_down/1,
         unmerge_cells/1, get_merged_cells/1, get_merge_structure/3,
     ]);
+    // Auto filter
+    define_methods!(model_class, Model, [get_auto_filter/1]);
     // User API: IronCalc::UserModel
     let user_model_class = module.define_class("UserModel", ruby.class_object())?;
     // Persistence and collaboration (diff queue)
@@ -398,6 +400,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
         merge_cells/1, merge_cells_across/1, merge_cells_center/1, merge_cells_down/1,
         unmerge_cells/1, get_merged_cells/1,
     ]);
+    // Auto filter
+    define_methods!(user_model_class, UserModel, [get_auto_filter/1]);
 
     Ok(())
 }

@@ -63,6 +63,7 @@ bundle exec ruby -Itest test/surface_test.rb -n test_NAME
 - `cell_access_test.rb` — typed setters and readers (`update_cell_with_*`, `get_cell_value_by_index`/`_by_ref`, `get_cell_formula`, `is_empty_cell`, `get_all_cells`) and the clear-cell variants.
 - `styles_test.rb` — row/column default styles and `copy_cell_style`.
 - `sheets_test.rb` — `insert_sheet` positioning and `set_sheet_state` visibility.
+- `auto_filter_test.rb` — `get_auto_filter` on both APIs, read from synthetic workbooks.
 - `defined_names_test.rb` — defined names on both APIs, including xlsx and icalc round-trips and undo coverage.
 - `load_threads_test.rb` — other threads during a load, loads at the same time, and interrupted loads.
 - `inspect_xlsx_test.rb` — `inspect_xlsx` on synthetic workbooks from `xlsx_builder.rb`, and against the engine on all of its test workbooks.
