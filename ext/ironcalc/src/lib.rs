@@ -9,7 +9,7 @@ use xlsx::base::expressions::utils;
 use xlsx::base::language::get_language;
 use xlsx::base::{get_all_timezones, get_supported_locales};
 use xlsx::base::types::Workbook;
-use xlsx::base::{Model as CoreModel, UserModel as CoreUserModel};
+use xlsx::base::{DefinedNameEntry, Model as CoreModel, UserModel as CoreUserModel};
 use xlsx::export::save_xlsx_to_writer;
 use xlsx::import;
 
@@ -65,10 +65,9 @@ fn read_xlsx_bytes(
     tz: String,
     language_id: String,
 ) -> Result<CoreModel<'static>, Error> {
+    let language = language(&language_id)?;
     call_without_gvl(move || {
-        let workbook = import::load_from_xlsx_bytes(&bytes, &name, &locale, &tz)
-            .map_err(|e| e.to_string())?;
-        CoreModel::from_workbook(workbook, &get_language(&language_id)?.code)
+        import::load_from_xlsx_bytes(&bytes, &name, &locale, &tz, language)
     })?
     .map_err(workbook_error)
 }
@@ -234,13 +233,12 @@ fn inspect_xlsx(xlsx_bytes: Bytes) -> Result<magnus::Value, Error> {
 /// kind of formula that needs the range pattern.
 fn warm_up_engine() -> Result<(), String> {
     let mut model = CoreModel::new_empty("warm-up", "en", "UTC", "en")?;
-    model.new_defined_name("input", None, "Sheet1!$A$1")?;
+    model.new_defined_name(DefinedNameEntry::new("input", "Sheet1!$A$1"))?;
     model.set_user_input(0, 1, 2, "=@input".to_string())?;
     model.evaluate();
     let xlsx = save_xlsx_to_writer(&model, Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
-    let workbook = import::load_from_xlsx_bytes(xlsx.get_ref(), "warm-up", "en", "UTC")
+    import::load_from_xlsx_bytes(xlsx.get_ref(), "warm-up", "en", "UTC", "en")
         .map_err(|e| e.to_string())?;
-    CoreModel::from_workbook(workbook, "en")?;
     Ok(())
 }
 
@@ -344,7 +342,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     ]);
     // Defined names
     define_methods!(model_class, Model, [
-        get_defined_name_list/0, new_defined_name/3, update_defined_name/5,
+        get_defined_name_list/0, new_defined_name/1, update_defined_name/3,
         delete_defined_name/2, is_valid_defined_name/3,
     ]);
     // Merged cells
@@ -392,7 +390,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     ]);
     // Defined names
     define_methods!(user_model_class, UserModel, [
-        get_defined_name_list/0, new_defined_name/3, update_defined_name/5,
+        get_defined_name_list/0, new_defined_name/1, update_defined_name/3,
         delete_defined_name/2, is_valid_defined_name/3,
     ]);
     // Merged cells

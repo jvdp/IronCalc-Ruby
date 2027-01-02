@@ -6,13 +6,11 @@ use bytes::Bytes;
 use magnus::{RArray, RString, Ruby, Value};
 
 use xlsx::base::expressions::types::Area;
-use xlsx::base::UserModel as CoreUserModel;
+use xlsx::base::{DefinedNameEntry, UserModel as CoreUserModel};
 use xlsx::export::{save_to_icalc, save_to_xlsx, save_xlsx_to_writer};
 
 use crate::error::workbook_error;
-use crate::model::{
-    cell_type_to_str, color_to_ruby, defined_names_to_ruby, from_ruby, parse_color, to_ruby,
-};
+use crate::model::{cell_type_to_str, color_to_ruby, from_ruby, parse_color, to_ruby};
 
 /// Shaped after the engine's WebAssembly binding rather than the Python one.
 #[magnus::wrap(class = "IronCalc::UserModel", free_immediately, size)]
@@ -396,20 +394,16 @@ impl UserModel {
 
     // Defined names ---------------------------------------------------------
 
-    pub fn get_defined_name_list(ruby: &Ruby, rb_self: &Self) -> RArray {
+    pub fn get_defined_name_list(&self) -> Result<Value, magnus::Error> {
         // The user model's own reader; the raw model's bypasses the diff queue.
-        defined_names_to_ruby(ruby, rb_self.model.borrow().get_defined_name_list())
+        to_ruby(&self.model.borrow().get_defined_name_list())
     }
 
-    pub fn new_defined_name(
-        &self,
-        name: String,
-        scope: Option<u32>,
-        formula: String,
-    ) -> Result<(), magnus::Error> {
+    pub fn new_defined_name(&self, entry: Value) -> Result<(), magnus::Error> {
+        let entry: DefinedNameEntry = from_ruby(entry)?;
         self.model
             .borrow_mut()
-            .new_defined_name(&name, scope, &formula)
+            .new_defined_name(entry)
             .map_err(workbook_error)
     }
 
@@ -417,13 +411,12 @@ impl UserModel {
         &self,
         name: String,
         scope: Option<u32>,
-        new_name: String,
-        new_scope: Option<u32>,
-        new_formula: String,
+        new: Value,
     ) -> Result<(), magnus::Error> {
+        let new: DefinedNameEntry = from_ruby(new)?;
         self.model
             .borrow_mut()
-            .update_defined_name(&name, scope, &new_name, new_scope, &new_formula)
+            .update_defined_name(&name, scope, new)
             .map_err(workbook_error)
     }
 

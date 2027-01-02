@@ -1,6 +1,7 @@
 require "minitest/autorun"
 require "ironcalc"
 require_relative "fixtures_helper"
+require_relative "xlsx_builder"
 
 # Formula-evaluation regression suite, driven by the IronCalc engine's own
 # calc_tests/*.xlsx fixtures (resolved from the dependency - see fixtures_helper).
@@ -54,6 +55,8 @@ class CalcTestsTest < Minitest::Test
   private
 
   def assert_recomputes_to_cached(path)
+    workbook = XlsxBuilder.entries(File.binread(path))["xl/workbook.xml"][1]
+    refute_match(/fullCalcOnLoad="(1|true)"/, workbook, "the engine recalculates this file on load, which loses the cached values")
     locale, eps = read_metadata(path)
     cached = IronCalc.load_from_xlsx(path, locale, "UTC", "en")
     recomputed = IronCalc.load_from_xlsx(path, locale, "UTC", "en")

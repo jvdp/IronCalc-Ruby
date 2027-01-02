@@ -10,15 +10,15 @@ class DefinedNamesTest < Minitest::Test
   include ModelsHelper
 
   def test_new_and_list
-    model.new_defined_name("key", nil, "Sheet1!$C$1")
-    assert_equal [{name: "key", scope: nil, formula: "Sheet1!$C$1"}], model.defined_names
+    model.new_defined_name({name: "key", formula: "Sheet1!$C$1"})
+    assert_equal [{name: "key", scope: nil, formula: "Sheet1!$C$1", hidden: false, comment: ""}], model.defined_names
     assert_equal model.defined_names, model.get_defined_name_list
   end
 
   def test_sheet_scope
     model.add_sheet("Other")
-    model.new_defined_name("key", nil, "Sheet1!$A$1")
-    model.new_defined_name("key", 1, "Other!$A$1")
+    model.new_defined_name({name: "key", formula: "Sheet1!$A$1"})
+    model.new_defined_name({name: "key", scope: 1, formula: "Other!$A$1"})
 
     assert_equal [nil, 1], model.defined_names.map { |n| n[:scope] }
     # Same name, different scope: both coexist.
@@ -26,22 +26,29 @@ class DefinedNamesTest < Minitest::Test
   end
 
   def test_update
-    model.new_defined_name("key", nil, "Sheet1!$C$1")
-    model.update_defined_name("key", nil, "renamed", nil, "Sheet1!$D$1")
+    model.new_defined_name({name: "key", formula: "Sheet1!$C$1"})
+    model.update_defined_name("key", nil, {name: "renamed", formula: "Sheet1!$D$1"})
 
-    assert_equal [{name: "renamed", scope: nil, formula: "Sheet1!$D$1"}], model.defined_names
+    assert_equal [{name: "renamed", scope: nil, formula: "Sheet1!$D$1", hidden: false, comment: ""}], model.defined_names
+  end
+
+  def test_update_replaces_the_whole_entry
+    model.new_defined_name({name: "key", formula: "Sheet1!$C$1", hidden: true, comment: "note"})
+    model.update_defined_name("key", nil, {name: "key", formula: "Sheet1!$D$1"})
+
+    assert_equal [{name: "key", scope: nil, formula: "Sheet1!$D$1", hidden: false, comment: ""}], model.defined_names
   end
 
   def test_update_changes_scope
     model.add_sheet("Other")
-    model.new_defined_name("key", nil, "Sheet1!$A$1")
-    model.update_defined_name("key", nil, "key", 1, "Sheet1!$A$1")
+    model.new_defined_name({name: "key", formula: "Sheet1!$A$1"})
+    model.update_defined_name("key", nil, {name: "key", scope: 1, formula: "Sheet1!$A$1"})
 
     assert_equal 1, model.defined_names.first[:scope]
   end
 
   def test_delete
-    model.new_defined_name("key", nil, "Sheet1!$A$1")
+    model.new_defined_name({name: "key", formula: "Sheet1!$A$1"})
     model.delete_defined_name("key", nil)
 
     assert_empty model.defined_names
@@ -49,7 +56,7 @@ class DefinedNamesTest < Minitest::Test
 
   def test_delete_respects_scope
     model.add_sheet("Other")
-    model.new_defined_name("key", 1, "Other!$A$1")
+    model.new_defined_name({name: "key", scope: 1, formula: "Other!$A$1"})
     # Workbook scope (the default) holds no such name.
     assert_raises(IronCalc::Error) { model.delete_defined_name("key", nil) }
 
@@ -59,7 +66,7 @@ class DefinedNamesTest < Minitest::Test
 
   def test_invalid_name_raises
     # "A1" parses as a cell reference, so it is not a valid identifier.
-    assert_raises(IronCalc::Error) { model.new_defined_name("A1", nil, "Sheet1!$A$1") }
+    assert_raises(IronCalc::Error) { model.new_defined_name({name: "A1", formula: "Sheet1!$A$1"}) }
   end
 
   def test_is_valid_defined_name_raises_with_the_reason
@@ -67,7 +74,7 @@ class DefinedNamesTest < Minitest::Test
     model.add_sheet("Other")
     other_id = model.get_worksheets_properties[1][:sheet_id]
     assert_equal other_id, model.is_valid_defined_name("key", 1, "Other!$A$1")
-    model.new_defined_name("key", nil, "Sheet1!$A$1")
+    model.new_defined_name({name: "key", formula: "Sheet1!$A$1"})
     error = assert_raises(IronCalc::Error) { model.is_valid_defined_name("key", nil, "Sheet1!$B$1") }
     assert_match(/already exists/, error.message)
   end
@@ -75,17 +82,17 @@ class DefinedNamesTest < Minitest::Test
   def test_valid_defined_name?
     assert model.valid_defined_name?("key", nil, "Sheet1!$A$1")
     refute model.valid_defined_name?("A1", nil, "Sheet1!$A$1"), "a cell reference is not a valid name"
-    refute model.valid_defined_name?("key", nil, "not a reference")
+    refute model.valid_defined_name?("key", nil, "1+"), "the formula does not parse"
     refute model.valid_defined_name?("key", 99, "Sheet1!$A$1")
 
-    model.new_defined_name("key", nil, "Sheet1!$A$1")
+    model.new_defined_name({name: "key", formula: "Sheet1!$A$1"})
     refute model.valid_defined_name?("key", nil, "Sheet1!$B$1"), "already taken in this scope"
   end
 
   def test_round_trips_through_bytes
     model.add_sheet("Other")
-    model.new_defined_name("book_scoped", nil, "Sheet1!$C$1")
-    model.new_defined_name("sheet_scoped", 1, "Other!$A$1")
+    model.new_defined_name({name: "book_scoped", formula: "Sheet1!$C$1"})
+    model.new_defined_name({name: "sheet_scoped", scope: 1, formula: "Other!$A$1"})
     before = model.defined_names
 
     reloaded = IronCalc.load_from_bytes(model.to_bytes, "en")
@@ -94,7 +101,7 @@ class DefinedNamesTest < Minitest::Test
   end
 
   def test_round_trips_through_xlsx
-    model.new_defined_name("key", nil, "Sheet1!$C$1")
+    model.new_defined_name({name: "key", formula: "Sheet1!$C$1", hidden: true, comment: "note"})
     model.set_user_input(0, 1, 3, "42")
     model.evaluate
 
@@ -114,14 +121,14 @@ class DefinedNamesTest < Minitest::Test
   # UserModel ---------------------------------------------------------------
 
   def test_user_model_new_and_list
-    user_model.new_defined_name("key", nil, "Sheet1!$C$1")
+    user_model.new_defined_name({name: "key", formula: "Sheet1!$C$1"})
 
-    assert_equal [{name: "key", scope: nil, formula: "Sheet1!$C$1"}], user_model.defined_names
+    assert_equal [{name: "key", scope: nil, formula: "Sheet1!$C$1", hidden: false, comment: ""}], user_model.defined_names
   end
 
   def test_user_model_recalculates_without_evaluate
     user_model.set_user_input(0, 1, 3, "42")
-    user_model.new_defined_name("answer", nil, "Sheet1!$C$1")
+    user_model.new_defined_name({name: "answer", formula: "Sheet1!$C$1"})
     user_model.set_user_input(0, 1, 1, "=answer")
 
     assert_equal "42", user_model.get_formatted_cell_value(0, 1, 1)
@@ -130,7 +137,7 @@ class DefinedNamesTest < Minitest::Test
   # Mutations go through the user model's own engine methods, so they are
   # diff-tracked; the raw model's would not be.
   def test_user_model_undo_and_redo
-    user_model.new_defined_name("key", nil, "Sheet1!$A$1")
+    user_model.new_defined_name({name: "key", formula: "Sheet1!$A$1"})
     user_model.undo
     assert_empty user_model.defined_names
 
@@ -146,7 +153,7 @@ class DefinedNamesTest < Minitest::Test
   end
 
   def test_user_model_round_trips_through_bytes
-    user_model.new_defined_name("key", nil, "Sheet1!$C$1")
+    user_model.new_defined_name({name: "key", formula: "Sheet1!$C$1"})
 
     reloaded = IronCalc.create_user_model_from_bytes(user_model.to_bytes, "en")
 
