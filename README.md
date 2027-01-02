@@ -138,15 +138,15 @@ editing in Excel/LibreOffice, so they are also a place to keep your own
 metadata about a sheet.
 
 ```ruby
-model.new_defined_name("answer", nil, "Sheet1!$C$1")
+model.new_defined_name({name: "answer", formula: "Sheet1!$C$1"})
 model.set_user_input(0, 1, 1, "=answer")
 model.evaluate
 model.get_formatted_cell_value(0, 1, 1)  # => the value of C1
 
 model.defined_names
-# => [{ name: "answer", scope: nil, formula: "Sheet1!$C$1" }]
+# => [{ name: "answer", scope: nil, formula: "Sheet1!$C$1", hidden: false, comment: "" }]
 
-model.update_defined_name("answer", nil, "result", nil, "Sheet1!$D$1")
+model.update_defined_name("answer", nil, {name: "result", formula: "Sheet1!$D$1"})
 model.delete_defined_name("result", nil)
 ```
 
@@ -167,8 +167,9 @@ undoable.
 | icalc file | `load_from_icalc` | `create_user_model_from_icalc` | `save_to_icalc` |
 | icalc in memory | `load_from_bytes` | `create_user_model_from_bytes` | `to_bytes` |
 
-icalc is IronCalc's own compact format; use xlsx for anything another
-spreadsheet application should open. The constructors take
+icalc is IronCalc's own compact format, and it can change with the engine
+version: use xlsx for anything you store, or that another spreadsheet
+application should open. The constructors take
 `(name_or_path, locale, tz, language_id)`, except that the bytes variants take
 the bytes first, and the icalc ones need only the language.
 

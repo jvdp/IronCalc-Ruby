@@ -517,27 +517,28 @@ module IronCalc
     # Without a real def, the @!method stubs above leak to the IronCalc module
     # @!method get_defined_name_list
     #   Defined names as one Hash per name, with symbol keys +:name+, +:scope+
-    #   (0-based sheet index, or nil for workbook scope) and +:formula+.
+    #   (0-based sheet index, or nil for workbook scope), +:formula+, +:hidden+
+    #   (left out of Excel's Name Manager) and +:comment+.
+    #   Names whose formula is a +LAMBDA+ are not included.
     #   Also available as {DefinedNames#defined_names}.
     #   @return [Array<Hash>]
 
-    # @!method new_defined_name(name, scope, formula)
+    # @!method new_defined_name(entry)
     #   Adds a defined name. Fails if the name is not a valid identifier (+"A1"+
     #   is not: it parses as a cell reference), if it is already taken in that
     #   scope, or if the formula does not parse.
-    #   @param name [String]
-    #   @param scope [Integer, nil] 0-based sheet index, or nil for workbook scope
-    #   @param formula [String] e.g. +"Sheet1!$C$1"+
+    #   @param entry [Hash] as {#get_defined_name_list} returns them, e.g.
+    #     +{name: "total", formula: "Sheet1!$C$1"}+. +:scope+, +:hidden+ and
+    #     +:comment+ may be left out.
     #   @return [void]
     #   @raise [IronCalc::Error]
 
-    # @!method update_defined_name(name, scope, new_name, new_scope, new_formula)
-    #   Renames, re-scopes and/or repoints an existing defined name.
+    # @!method update_defined_name(name, scope, new)
+    #   Replaces an existing defined name.
     #   @param name [String] the current name
     #   @param scope [Integer, nil] the current scope
-    #   @param new_name [String]
-    #   @param new_scope [Integer, nil]
-    #   @param new_formula [String]
+    #   @param new [Hash] the whole new entry, as for {#new_defined_name}: a
+    #     +:scope+, +:hidden+ or +:comment+ left out is reset, not kept.
     #   @return [void]
     #   @raise [IronCalc::Error]
 
@@ -549,7 +550,7 @@ module IronCalc
     #   @raise [IronCalc::Error]
 
     # @!method is_valid_defined_name(name, scope, formula)
-    #   Checks whether {#new_defined_name} would succeed for these arguments,
+    #   Checks whether {#new_defined_name} would accept this name and formula,
     #   raising with the reason if not. {DefinedNames#valid_defined_name?}
     #   answers the same question as a boolean.
     #   @param name [String]
@@ -988,27 +989,28 @@ module IronCalc
 
     # @!method get_defined_name_list
     #   Defined names as one Hash per name, with symbol keys +:name+, +:scope+
-    #   (0-based sheet index, or nil for workbook scope) and +:formula+.
+    #   (0-based sheet index, or nil for workbook scope), +:formula+, +:hidden+
+    #   (left out of Excel's Name Manager) and +:comment+.
+    #   Names whose formula is a +LAMBDA+ are not included.
     #   Also available as {DefinedNames#defined_names}.
     #   @return [Array<Hash>]
 
-    # @!method new_defined_name(name, scope, formula)
+    # @!method new_defined_name(entry)
     #   Adds a defined name. Fails if the name is not a valid identifier (+"A1"+
     #   is not: it parses as a cell reference), if it is already taken in that
     #   scope, or if the formula does not parse.
-    #   @param name [String]
-    #   @param scope [Integer, nil] 0-based sheet index, or nil for workbook scope
-    #   @param formula [String] e.g. +"Sheet1!$C$1"+
+    #   @param entry [Hash] as {#get_defined_name_list} returns them, e.g.
+    #     +{name: "total", formula: "Sheet1!$C$1"}+. +:scope+, +:hidden+ and
+    #     +:comment+ may be left out.
     #   @return [void]
     #   @raise [IronCalc::Error]
 
-    # @!method update_defined_name(name, scope, new_name, new_scope, new_formula)
-    #   Renames, re-scopes and/or repoints an existing defined name.
+    # @!method update_defined_name(name, scope, new)
+    #   Replaces an existing defined name.
     #   @param name [String] the current name
     #   @param scope [Integer, nil] the current scope
-    #   @param new_name [String]
-    #   @param new_scope [Integer, nil]
-    #   @param new_formula [String]
+    #   @param new [Hash] the whole new entry, as for {#new_defined_name}: a
+    #     +:scope+, +:hidden+ or +:comment+ left out is reset, not kept.
     #   @return [void]
     #   @raise [IronCalc::Error]
 
@@ -1020,7 +1022,7 @@ module IronCalc
     #   @raise [IronCalc::Error]
 
     # @!method is_valid_defined_name(name, scope, formula)
-    #   Checks whether {#new_defined_name} would succeed for these arguments,
+    #   Checks whether {#new_defined_name} would accept this name and formula,
     #   raising with the reason if not. {DefinedNames#valid_defined_name?}
     #   answers the same question as a boolean.
     #   @param name [String]

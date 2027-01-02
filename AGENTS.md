@@ -4,7 +4,7 @@ Guidance for coding agents (and humans) working in this repository.
 
 ## What this is
 
-Ruby bindings for the **IronCalc** spreadsheet engine (Rust), built with **magnus** + **rb-sys** and packaged as the `ironcalc` gem. It depends on the **published `ironcalc` crate from crates.io** (currently `0.9.1`), not a local IronCalc checkout.
+Ruby bindings for the **IronCalc** spreadsheet engine (Rust), built with **magnus** + **rb-sys** and packaged as the `ironcalc` gem. It depends on the **published `ironcalc` crate from crates.io** (currently `0.10.0`), not a local IronCalc checkout.
 
 ## Working rules
 
@@ -77,13 +77,13 @@ The principle the task encodes: **follow the shape of the engine** — expose wh
 
 1. **The engine (authoritative)**, from rustdoc's JSON output for the `ironcalc_base` we build against (`cargo rustdoc … --output-format json`, written under `tmp/parity/`). That output is a nightly rustdoc feature; the task sets `RUSTC_BOOTSTRAP=1` so a stable toolchain produces it, and its format version can change between Rust releases. For both `Model` and `UserModel` it reports engine methods we don't expose, split into `ENGINE_DEFERRED` (known, listed explicitly so they stay visible — this doubles as **the backlog**) and unreviewed (a hard gap). It checks that **native methods mirror the engine**: each has an engine method's name (on its own class, else the other one) and takes the same number of parameters, all positional and required; methods implemented in Ruby are recognised as helpers by their source location. Every list entry must still match something, so stale omissions show up too.
 
-   What remains deliberately unexposed (in `ENGINE_OMIT_SHARED` / `ENGINE_OMIT` / `ENGINE_OMIT_PATTERNS`): selection / scroll / window / clipboard / keyboard UI state, drag-fill and `paste_*`, locale / timezone / language (set at construction), grid lines, `hide_sheet`, style-index internals, and the **named-style family** (`set_sheet_style`, `set_sheet_row_style`, `set_sheet_column_style`, `set_cell_style_by_name`) — those resolve a style by name from the workbook's named-styles table, so they stay unusable from Ruby until the named-styles cluster is exposed.
+   What remains deliberately unexposed (in `ENGINE_OMIT_SHARED` / `ENGINE_OMIT` / `ENGINE_OMIT_PATTERNS`): selection / scroll / window / clipboard / keyboard UI state, drag-fill, `paste_*` and `paint_format`, `get_cells_block` (a block of cells to draw), the text of auto filter conditions, locale / timezone / language (set at construction), grid lines, `hide_sheet`, style-index internals, and the **named-style family** (`set_sheet_style`, `set_sheet_row_style`, `set_sheet_column_style`, `set_cell_style_by_name`) — those resolve a style by name from the workbook's named-styles table, so they stay unusable from Ruby until the named-styles cluster is exposed.
 2. **Documentation**, from YARD's registry over `lib/`: every method must be documented (a `@!method` stub for native ones, inline YARD for Ruby-layer ones) with an arity that matches, and no documentation may outlive its method. This is the one check that catches doc drift. It also flags, advisorily, methods with no prose where Python has a docstring to borrow.
 3. **The Python bindings** (informational, never a gap), by introspecting the published `ironcalc` wheel in a throwaway uv environment. PyPI versions it in step with the engine, so the wheel for the version we build against pins the comparison. Anything Python takes from the engine is covered by the engine check; `VERBOSE=1` lists Python's own names (its renames and helpers). It also points out methods we document only with tags where Python has a docstring to borrow.
 
 Report-only by default; `STRICT=1 rake parity` exits non-zero on hard gaps. Run it after bumping the `ironcalc` dependency and whenever adding methods.
 
-**The backlog** (`ENGINE_DEFERRED`) is worked one cluster per commit, ascending by how much new type surface each needs: evaluation limits → sheet ops (`duplicate_sheet`, `move_sheet`) → merged cells → hyperlinks → themes → named styles → conditional formatting → array formulas. Every type involved derives serde `Serialize`/`Deserialize`, so all of it can cross the boundary as JSON, the same way styles already do.
+**The backlog** (`ENGINE_DEFERRED`) is worked one cluster per commit, ascending by how much new type surface each needs: evaluation limits → sheet ops (`duplicate_sheet`, `move_sheet`) → merged cells → hyperlinks → themes → named styles → conditional formatting → array formulas → workbook settings (date system, focus on open) → named functions → auto filters. Every type involved except `DateSystem` derives serde (`Deserialize` only if the engine also takes it), so all of it can cross the boundary as JSON, the same way styles already do.
 
 ### API docs (`rake doc`, YARD, GitHub Pages)
 
@@ -111,7 +111,7 @@ Published by `.github/workflows/docs.yml` to **GitHub Pages**. Validation (`yard
 
 ### Critical naming constraint
 
-The Cargo package/lib is **`ironcalc_ruby`**, NOT `ironcalc`, because the engine dependency's own Cargo package is named `ironcalc`, and `RbSys::ExtensionTask` resolves the extension by **Cargo package name** — a same-named ext crate would resolve to the engine and break the build. The engine dep is therefore renamed in `Cargo.toml`: `xlsx = { package = "ironcalc", version = "0.9.1" }`, so Rust source refers to it as `xlsx::base`, `xlsx::import`, `xlsx::export` (matching the Python binding). The compiled artifact is `ironcalc_ruby`; `require "ironcalc"` and the gem name are unaffected.
+The Cargo package/lib is **`ironcalc_ruby`**, NOT `ironcalc`, because the engine dependency's own Cargo package is named `ironcalc`, and `RbSys::ExtensionTask` resolves the extension by **Cargo package name** — a same-named ext crate would resolve to the engine and break the build. The engine dep is therefore renamed in `Cargo.toml`: `xlsx = { package = "ironcalc", version = "0.10.0" }`, so Rust source refers to it as `xlsx::base`, `xlsx::import`, `xlsx::export` (matching the Python binding). The compiled artifact is `ironcalc_ruby`; `require "ironcalc"` and the gem name are unaffected.
 
 ### Two APIs: `UserModel` (recommended) vs `Model` (raw)
 
@@ -129,7 +129,7 @@ When adding a method, prefer adding it to **both** classes unless the engine onl
 - Errors → `IronCalc::Error` (Python: `WorkbookError`).
 - Styles → plain Ruby `Hash` with Symbol keys (serde field names). Python uses typed `Style`/`Font`/`Border` objects.
 - `get_cell_type` → Ruby **Symbol** (`:number`, `:text`, `:logical_value`, `:error_value`, `:array`, `:compound_data`).
-- `get_worksheets_properties` → array of Hashes with **symbol** keys (`:name`, `:state`, `:sheet_id`, `:color`). Same convention for `get_defined_name_list` (`:name`, `:scope`, `:formula`).
+- `get_worksheets_properties` → array of Hashes with **symbol** keys (`:name`, `:state`, `:sheet_id`, `:color`). Same convention for `get_defined_name_list` (`:name`, `:scope`, `:formula`, `:hidden`, `:comment`).
 - `get_sheet_dimensions` → 4-element Array `[min_row, max_row, min_col, max_col]`.
 - Binary blobs (`to_bytes`, `to_xlsx_bytes`, `flush_send_queue`; `load_from_bytes`, `load_from_xlsx_bytes`, `apply_external_diffs`) are binary Ruby `String`s. `to_bytes` / `load_from_bytes` are IronCalc's internal icalc format, not xlsx.
 - Optional engine args (`Option<u32>` scope, `insert_sheet`'s sheet id) are **positional and required**; pass `nil`. Engine structs are Hashes keyed by field name: `update_range_style` and the `range_clear_*` methods take an `Area` as `{sheet:, row:, column:, width:, height:}` (a missing key raises; extra keys are ignored, as serde does), `get_all_cells` returns `CellIndex` as `{index:, row:, column:}`. Tuples are Arrays: `copy_cell_style([sheet, row, column], [sheet, row, column])`.

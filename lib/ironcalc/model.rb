@@ -7,15 +7,15 @@ module IronCalc
   module DefinedNames
     # Same as `get_defined_name_list`: defined names as an Array of Hashes with
     # Symbol keys:
-    #   [{ name: "_key", scope: nil, formula: "Sheet1!$C$1" }, ...]
+    #   [{ name: "_key", scope: nil, formula: "Sheet1!$C$1", hidden: false, comment: "" }, ...]
     #
     # @return [Array<Hash>]
     def defined_names
       get_defined_name_list
     end
 
-    # Whether {#new_defined_name} would succeed for these arguments: the boolean
-    # form of `is_valid_defined_name`, which raises with the reason instead.
+    # Whether {#new_defined_name} would accept this name and formula: the
+    # boolean form of `is_valid_defined_name`, which raises with the reason instead.
     #
     # @param name [String]
     # @param scope [Integer, nil] 0-based sheet index, or nil for workbook scope

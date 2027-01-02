@@ -12,7 +12,7 @@ use serde::Serialize;
 use xlsx::base::cell::CellValue;
 use xlsx::base::expressions::types::Area;
 use xlsx::base::types::{Color, SheetState, Style};
-use xlsx::base::Model as CoreModel;
+use xlsx::base::{DefinedNameEntry, Model as CoreModel};
 use xlsx::export::{save_to_icalc, save_to_xlsx, save_xlsx_to_writer};
 
 use crate::error::workbook_error;
@@ -97,27 +97,6 @@ fn cell_value_to_ruby(ruby: &Ruby, value: CellValue) -> Value {
         CellValue::Number(n) => n.into_value_with(ruby),
         CellValue::Boolean(b) => b.into_value_with(ruby),
     }
-}
-
-/// Each class passes the result of its own engine call.
-pub(crate) fn defined_names_to_ruby(
-    ruby: &Ruby,
-    names: impl IntoIterator<Item = (String, Option<u32>, String)>,
-) -> RArray {
-    let array = ruby.ary_new();
-    let (name_key, scope_key, formula_key) = (
-        ruby.sym_new("name"),
-        ruby.sym_new("scope"),
-        ruby.sym_new("formula"),
-    );
-    for (name, scope, formula) in names {
-        let hash = ruby.hash_new();
-        let _ = hash.aset(name_key, name);
-        let _ = hash.aset(scope_key, scope);
-        let _ = hash.aset(formula_key, formula);
-        let _ = array.push(hash);
-    }
-    array
 }
 
 fn parse_sheet_state(state: &str) -> Result<SheetState, magnus::Error> {
@@ -706,19 +685,15 @@ impl Model {
 
     // Defined names ---------------------------------------------------------
 
-    pub fn get_defined_name_list(ruby: &Ruby, rb_self: &Self) -> RArray {
-        defined_names_to_ruby(ruby, rb_self.model.borrow().get_defined_name_list())
+    pub fn get_defined_name_list(&self) -> Result<Value, magnus::Error> {
+        to_ruby(&self.model.borrow().get_defined_name_list())
     }
 
-    pub fn new_defined_name(
-        &self,
-        name: String,
-        scope: Option<u32>,
-        formula: String,
-    ) -> Result<(), magnus::Error> {
+    pub fn new_defined_name(&self, entry: Value) -> Result<(), magnus::Error> {
+        let entry: DefinedNameEntry = from_ruby(entry)?;
         self.model
             .borrow_mut()
-            .new_defined_name(&name, scope, &formula)
+            .new_defined_name(entry)
             .map_err(workbook_error)
     }
 
@@ -726,13 +701,12 @@ impl Model {
         &self,
         name: String,
         scope: Option<u32>,
-        new_name: String,
-        new_scope: Option<u32>,
-        new_formula: String,
+        new: Value,
     ) -> Result<(), magnus::Error> {
+        let new: DefinedNameEntry = from_ruby(new)?;
         self.model
             .borrow_mut()
-            .update_defined_name(&name, scope, &new_name, new_scope, &new_formula)
+            .update_defined_name(&name, scope, new)
             .map_err(workbook_error)
     }
 

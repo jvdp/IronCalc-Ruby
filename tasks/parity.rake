@@ -35,6 +35,7 @@ module Parity
     get_cell_style_index get_cell_style_or_none get_sheet_markup parse_reference
     extend_to extend_copied_value move_cell_value_to_area
     formula_completion cycle_reference
+    parse_auto_filter_number format_auto_filter_number format_auto_filter_date
   ].freeze
   ENGINE_OMIT = {
     # Constructors, the sheet-id allocator, by-name/by-id variants of operations
@@ -49,7 +50,8 @@ module Parity
     # helpers not covered by the patterns below.
     "UserModel" => %w[
       from_model get_model get_name set_name
-      set_area_with_border on_paste_styles set_top_left_visible_cell
+      set_area_with_border set_top_left_visible_cell
+      paint_format get_cells_block
       get_last_non_empty_in_row_before_column get_first_non_empty_in_row_after_column
     ].freeze
   }.freeze
@@ -71,6 +73,8 @@ module Parity
     create_named_style update_named_style delete_named_style
     get_named_style get_named_style_includes get_named_style_list
     get_builtin_named_styles
+    get_cell_named_style get_column_named_style get_row_named_style
+    set_cell_named_style set_column_named_style set_row_named_style
     get_theme set_theme resolve_color
     get_extended_style_for_cell get_extended_cell_style
     duplicate_sheet move_sheet
@@ -78,6 +82,12 @@ module Parity
     get_max_evaluation_depth set_max_evaluation_depth
     get_max_evaluation_stack set_max_evaluation_stack
     get_cell_link set_cell_link delete_cell_link get_links get_links_list
+    get_formatted_cell
+    get_date_system set_date_system get_focus_on_open set_focus_on_open
+    get_named_function_list new_named_function update_named_function
+    delete_named_function check_named_function named_function_usage_count
+    get_auto_filter set_auto_filter delete_auto_filter apply_auto_filter
+    get_auto_filter_column_values
   ].freeze
 
   module_function
