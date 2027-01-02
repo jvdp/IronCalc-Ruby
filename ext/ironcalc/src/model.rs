@@ -794,4 +794,15 @@ impl Model {
             .map_err(workbook_error)?;
         to_ruby_tagged(&structure)
     }
+
+    // Auto filter -----------------------------------------------------------
+
+    pub fn get_auto_filter(&self, sheet: u32) -> Result<Value, magnus::Error> {
+        let auto_filter = self
+            .model
+            .borrow()
+            .get_auto_filter(sheet)
+            .map_err(workbook_error)?;
+        to_ruby(&auto_filter)
+    }
 }
