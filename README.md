@@ -167,8 +167,9 @@ undoable.
 | icalc file | `load_from_icalc` | `create_user_model_from_icalc` | `save_to_icalc` |
 | icalc in memory | `load_from_bytes` | `create_user_model_from_bytes` | `to_bytes` |
 
-icalc is IronCalc's own compact format; use xlsx for anything another
-spreadsheet application should open. The constructors take
+icalc is IronCalc's own compact format, and it can change with the engine
+version: use xlsx for anything you store, or that another spreadsheet
+application should open. The constructors take
 `(name_or_path, locale, tz, language_id)`, except that the bytes variants take
 the bytes first, and the icalc ones need only the language.
 
